@@ -5,11 +5,11 @@ export const getDashboardOverview = asyncHandler(async (req, res) => {
   const userId = req.userId;
   const now = new Date();
 
-  const meetingsCol = getCollection(COLLECTIONS.MEETINGS);
-  const participantsCol = getCollection(COLLECTIONS.PARTICIPANTS);
-  const transcriptsCol = getCollection(COLLECTIONS.TRANSCRIPTS);
-  const summariesCol = getCollection(COLLECTIONS.AI_SUMMARIES);
-  const actionItemsCol = getCollection(COLLECTIONS.ACTION_ITEMS);
+  const meetingsCol = await getCollection(COLLECTIONS.MEETINGS);
+  const participantsCol = await getCollection(COLLECTIONS.PARTICIPANTS);
+  const transcriptsCol = await getCollection(COLLECTIONS.TRANSCRIPTS);
+  const summariesCol = await getCollection(COLLECTIONS.AI_SUMMARIES);
+  const actionItemsCol = await getCollection(COLLECTIONS.ACTION_ITEMS);
 
   // Meetings where user is host or participant
   const participantLinks = await participantsCol

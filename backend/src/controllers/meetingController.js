@@ -56,7 +56,7 @@ function formatMeeting(m, userId, hostUser = null) {
 }
 
 async function findMeetingByIdentifier(identifier) {
-  const meetings = getCollection(COLLECTIONS.MEETINGS);
+  const meetings = await getCollection(COLLECTIONS.MEETINGS);
   if (ObjectId.isValid(identifier) && String(new ObjectId(identifier)) === identifier) {
     const byId = await meetings.findOne({ _id: new ObjectId(identifier) });
     if (byId) return byId;
@@ -66,7 +66,7 @@ async function findMeetingByIdentifier(identifier) {
 }
 
 async function upsertParticipant(meetingId, user, role = 'participant') {
-  const participants = getCollection(COLLECTIONS.PARTICIPANTS);
+  const participants = await getCollection(COLLECTIONS.PARTICIPANTS);
   const now = new Date();
   const isGuest = Boolean(user.isGuest || user.role === 'guest');
   const effectiveRole = isGuest ? 'guest' : role;
@@ -94,7 +94,7 @@ async function upsertParticipant(meetingId, user, role = 'participant') {
   );
 
   const count = await participants.countDocuments({ meetingId });
-  await getCollection(COLLECTIONS.MEETINGS).updateOne(
+  await (await getCollection(COLLECTIONS.MEETINGS)).updateOne(
     { _id: meetingId },
     { $set: { participantCount: count, updatedAt: now } }
   );
@@ -107,7 +107,7 @@ async function checkRoomAccess(meeting, userId, inviteToken = '', isGuest = fals
   if (!meeting.isPrivate) return true;
   if (inviteToken && meeting.inviteToken && inviteToken === meeting.inviteToken) return true;
 
-  const participant = await getCollection(COLLECTIONS.PARTICIPANTS).findOne({
+  const participant = await (await getCollection(COLLECTIONS.PARTICIPANTS)).findOne({
     meetingId: meeting._id,
     userId,
   });
@@ -116,12 +116,12 @@ async function checkRoomAccess(meeting, userId, inviteToken = '', isGuest = fals
   // Guests cannot match by email invitation records — they must use a valid invite token
   if (isGuest || !ObjectId.isValid(String(userId))) return false;
 
-  const user = await getCollection(COLLECTIONS.USERS).findOne(
+  const user = await (await getCollection(COLLECTIONS.USERS)).findOne(
     { _id: userId },
     { projection: { email: 1 } }
   );
   if (user?.email) {
-    const invite = await getCollection(COLLECTIONS.INVITATIONS).findOne({
+    const invite = await (await getCollection(COLLECTIONS.INVITATIONS)).findOne({
       meetingId: meeting._id,
       email: user.email.toLowerCase(),
     });
@@ -135,7 +135,7 @@ export const listMeetings = asyncHandler(async (req, res) => {
   const userId = req.userId;
   const { status, search } = req.query;
 
-  const participantsCol = getCollection(COLLECTIONS.PARTICIPANTS);
+  const participantsCol = await getCollection(COLLECTIONS.PARTICIPANTS);
   const links = await participantsCol
     .find({ userId }, { projection: { meetingId: 1 } })
     .toArray();
@@ -154,7 +154,7 @@ export const listMeetings = asyncHandler(async (req, res) => {
     filter.$and = [{ $or: [{ title: regex }, { roomCode: regex }, { description: regex }] }];
   }
 
-  const docs = await getCollection(COLLECTIONS.MEETINGS)
+  const docs = await (await getCollection(COLLECTIONS.MEETINGS))
     .find(filter)
     .sort({ scheduledAt: -1, createdAt: -1 })
     .limit(50)
@@ -170,7 +170,7 @@ export const createMeeting = asyncHandler(async (req, res) => {
   const { title, description = '', mode = 'instant', scheduledAt, isPrivate = false, inviteEmails = [] } =
     req.validatedBody;
 
-  const meetingsCol = getCollection(COLLECTIONS.MEETINGS);
+  const meetingsCol = await getCollection(COLLECTIONS.MEETINGS);
   let roomCode = generateRoomCode();
   // Ensure uniqueness
   while (await meetingsCol.findOne({ roomCode }, { projection: { _id: 1 } })) {
@@ -220,7 +220,7 @@ export const createMeeting = asyncHandler(async (req, res) => {
       status: 'pending',
       createdAt: now,
     }));
-    await getCollection(COLLECTIONS.INVITATIONS).insertMany(inviteDocs);
+    await (await getCollection(COLLECTIONS.INVITATIONS)).insertMany(inviteDocs);
   }
 
   // Pre-create LiveKit room if instant and configured
@@ -247,17 +247,17 @@ export const getMeetingDetail = asyncHandler(async (req, res) => {
   }
 
   const [hostUser, participants, messagesCount, invitations] = await Promise.all([
-    getCollection(COLLECTIONS.USERS).findOne(
+    await (await getCollection(COLLECTIONS.USERS)).findOne(
       { _id: meeting.hostId },
       { projection: { name: 1, email: 1, avatarUrl: 1 } }
     ),
-    getCollection(COLLECTIONS.PARTICIPANTS)
+    await (await getCollection(COLLECTIONS.PARTICIPANTS))
       .find({ meetingId: meeting._id })
       .sort({ role: 1, joinedAt: 1 })
       .toArray(),
-    getCollection(COLLECTIONS.MESSAGES).countDocuments({ meetingId: meeting._id }),
+    await (await getCollection(COLLECTIONS.MESSAGES)).countDocuments({ meetingId: meeting._id }),
     meeting.hostId.toString() === req.userId.toString()
-      ? getCollection(COLLECTIONS.INVITATIONS)
+      ? await (await getCollection(COLLECTIONS.INVITATIONS))
           .find({ meetingId: meeting._id })
           .sort({ createdAt: -1 })
           .toArray()
@@ -304,8 +304,8 @@ export const updateMeeting = asyncHandler(async (req, res) => {
   if (scheduledAt) updates.scheduledAt = new Date(scheduledAt);
   if (typeof isPrivate === 'boolean') updates.isPrivate = isPrivate;
 
-  await getCollection(COLLECTIONS.MEETINGS).updateOne({ _id: meeting._id }, { $set: updates });
-  const updated = await getCollection(COLLECTIONS.MEETINGS).findOne({ _id: meeting._id });
+  await (await getCollection(COLLECTIONS.MEETINGS)).updateOne({ _id: meeting._id }, { $set: updates });
+  const updated = await (await getCollection(COLLECTIONS.MEETINGS)).findOne({ _id: meeting._id });
 
   res.json({
     success: true,
@@ -321,7 +321,7 @@ export const inviteToMeeting = asyncHandler(async (req, res) => {
   }
 
   const email = req.validatedBody.email.trim().toLowerCase();
-  const invCol = getCollection(COLLECTIONS.INVITATIONS);
+  const invCol = await getCollection(COLLECTIONS.INVITATIONS);
   const existing = await invCol.findOne({ meetingId: meeting._id, email });
   if (existing) {
     return res.json({
@@ -350,15 +350,15 @@ export const inviteToMeeting = asyncHandler(async (req, res) => {
 
 export const joinMeetingByToken = asyncHandler(async (req, res) => {
   const { token } = req.validatedBody;
-  const meetingsCol = getCollection(COLLECTIONS.MEETINGS);
+  const meetingsCol = await getCollection(COLLECTIONS.MEETINGS);
 
   let meeting = await meetingsCol.findOne({ inviteToken: token });
   if (!meeting) {
-    const invite = await getCollection(COLLECTIONS.INVITATIONS).findOne({ token });
+    const invite = await (await getCollection(COLLECTIONS.INVITATIONS)).findOne({ token });
     if (!invite) throw new ApiError(404, 'Invitation link is invalid or has expired.');
     meeting = await meetingsCol.findOne({ _id: invite.meetingId });
     if (!meeting) throw new ApiError(404, 'Associated meeting no longer exists.');
-    await getCollection(COLLECTIONS.INVITATIONS).updateOne(
+    await (await getCollection(COLLECTIONS.INVITATIONS)).updateOne(
       { _id: invite._id },
       { $set: { status: 'accepted', acceptedAt: new Date() } }
     );
@@ -406,7 +406,7 @@ export const getLiveKitToken = asyncHandler(async (req, res) => {
     updateSet.status = 'active';
     updateSet.startedAt = meeting.startedAt || now;
   }
-  await getCollection(COLLECTIONS.MEETINGS).updateOne({ _id: meeting._id }, { $set: updateSet });
+  await (await getCollection(COLLECTIONS.MEETINGS)).updateOne({ _id: meeting._id }, { $set: updateSet });
 
   await upsertParticipant(meeting._id, req.user, role);
   await ensureLiveKitRoom(meeting.roomCode);
@@ -434,7 +434,7 @@ export const leaveMeeting = asyncHandler(async (req, res) => {
   const meeting = await findMeetingByIdentifier(req.params.id);
   if (!meeting) throw new ApiError(404, 'Meeting not found.');
 
-  await getCollection(COLLECTIONS.PARTICIPANTS).updateOne(
+  await (await getCollection(COLLECTIONS.PARTICIPANTS)).updateOne(
     { meetingId: meeting._id, userId: req.userId },
     { $set: { isOnline: false, leftAt: new Date(), updatedAt: new Date() } }
   );
@@ -453,7 +453,7 @@ export const endMeeting = asyncHandler(async (req, res) => {
   const startedAt = meeting.startedAt || meeting.createdAt || now;
   const durationSeconds = Math.max(0, Math.round((now - new Date(startedAt)) / 1000));
 
-  await getCollection(COLLECTIONS.MEETINGS).updateOne(
+  await (await getCollection(COLLECTIONS.MEETINGS)).updateOne(
     { _id: meeting._id },
     {
       $set: {
@@ -465,7 +465,7 @@ export const endMeeting = asyncHandler(async (req, res) => {
     }
   );
 
-  await getCollection(COLLECTIONS.PARTICIPANTS).updateMany(
+  await (await getCollection(COLLECTIONS.PARTICIPANTS)).updateMany(
     { meetingId: meeting._id },
     { $set: { isOnline: false, leftAt: now, updatedAt: now } }
   );
@@ -474,7 +474,7 @@ export const endMeeting = asyncHandler(async (req, res) => {
     await closeLiveKitRoom(meeting.roomCode);
   }
 
-  const updated = await getCollection(COLLECTIONS.MEETINGS).findOne({ _id: meeting._id });
+  const updated = await (await getCollection(COLLECTIONS.MEETINGS)).findOne({ _id: meeting._id });
 
   // Non-blocking auto summary generation when Gemini is configured
   if (isGeminiConfigured()) {
@@ -497,7 +497,7 @@ export const getMeetingMessages = asyncHandler(async (req, res) => {
   const allowed = await checkRoomAccess(meeting, req.userId, inviteToken, req.isGuest);
   if (!allowed) throw new ApiError(403, 'Access denied.');
 
-  const messages = await getCollection(COLLECTIONS.MESSAGES)
+  const messages = await (await getCollection(COLLECTIONS.MESSAGES))
     .find({ meetingId: meeting._id })
     .sort({ createdAt: 1 })
     .limit(500)
@@ -536,7 +536,7 @@ export const sendMeetingMessage = asyncHandler(async (req, res) => {
     createdAt: now,
   };
 
-  const result = await getCollection(COLLECTIONS.MESSAGES).insertOne(doc);
+  const result = await (await getCollection(COLLECTIONS.MESSAGES)).insertOne(doc);
   res.status(201).json({
     success: true,
     message: {

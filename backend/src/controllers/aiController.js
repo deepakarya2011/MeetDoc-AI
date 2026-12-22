@@ -10,7 +10,7 @@ import {
 import { normalizeRoomCode } from '../utils/meetingCode.js';
 
 async function findMeeting(identifier) {
-  const meetings = getCollection(COLLECTIONS.MEETINGS);
+  const meetings = await getCollection(COLLECTIONS.MEETINGS);
   if (ObjectId.isValid(identifier) && String(new ObjectId(identifier)) === identifier) {
     const byId = await meetings.findOne({ _id: new ObjectId(identifier) });
     if (byId) return byId;
@@ -20,10 +20,10 @@ async function findMeeting(identifier) {
 
 async function getAccessibleMeetingIds(userId) {
   const [links, hosted] = await Promise.all([
-    getCollection(COLLECTIONS.PARTICIPANTS)
+    await (await getCollection(COLLECTIONS.PARTICIPANTS))
       .find({ userId }, { projection: { meetingId: 1 } })
       .toArray(),
-    getCollection(COLLECTIONS.MEETINGS)
+    await (await getCollection(COLLECTIONS.MEETINGS))
       .find({ hostId: userId }, { projection: { _id: 1 } })
       .toArray(),
   ]);
@@ -37,7 +37,7 @@ async function assertAccess(meeting, userId) {
   if (!meeting) throw new ApiError(404, 'Meeting not found.');
   if (meeting.hostId.toString() === userId.toString()) return;
   if (!meeting.isPrivate) return;
-  const participant = await getCollection(COLLECTIONS.PARTICIPANTS).findOne({
+  const participant = await (await getCollection(COLLECTIONS.PARTICIPANTS)).findOne({
     meetingId: meeting._id,
     userId,
   });
@@ -83,18 +83,18 @@ function formatActionItem(doc, meetingTitle = '') {
 }
 
 export async function generateSummaryForMeeting(meeting, { force = false } = {}) {
-  const summariesCol = getCollection(COLLECTIONS.AI_SUMMARIES);
+  const summariesCol = await getCollection(COLLECTIONS.AI_SUMMARIES);
   if (!force) {
     const existing = await summariesCol.findOne({ meetingId: meeting._id });
     if (existing) return existing;
   }
 
   const [participants, transcripts] = await Promise.all([
-    getCollection(COLLECTIONS.PARTICIPANTS)
+    await (await getCollection(COLLECTIONS.PARTICIPANTS))
       .find({ meetingId: meeting._id })
       .sort({ role: 1, joinedAt: 1 })
       .toArray(),
-    getCollection(COLLECTIONS.TRANSCRIPTS)
+    await (await getCollection(COLLECTIONS.TRANSCRIPTS))
       .find({ meetingId: meeting._id })
       .sort({ startTime: 1, createdAt: 1 })
       .toArray(),
@@ -129,7 +129,7 @@ export async function generateSummaryForMeeting(meeting, { force = false } = {})
   );
 
   // Sync extracted action items without duplicating on regenerate if already present
-  const actionCol = getCollection(COLLECTIONS.ACTION_ITEMS);
+  const actionCol = await getCollection(COLLECTIONS.ACTION_ITEMS);
   if (force) {
     await actionCol.deleteMany({ meetingId: meeting._id, source: 'ai' });
   }
@@ -155,7 +155,7 @@ export async function generateSummaryForMeeting(meeting, { force = false } = {})
     if (taskDocs.length) await actionCol.insertMany(taskDocs);
   }
 
-  await getCollection(COLLECTIONS.MEETINGS).updateOne(
+  await (await getCollection(COLLECTIONS.MEETINGS)).updateOne(
     { _id: meeting._id },
     { $set: { hasSummary: true, updatedAt: now } }
   );
@@ -174,7 +174,7 @@ export const getAiStatus = asyncHandler(async (req, res) => {
 export const getMeetingSummary = asyncHandler(async (req, res) => {
   const meeting = await findMeeting(req.params.id);
   await assertAccess(meeting, req.userId);
-  const doc = await getCollection(COLLECTIONS.AI_SUMMARIES).findOne({ meetingId: meeting._id });
+  const doc = await (await getCollection(COLLECTIONS.AI_SUMMARIES)).findOne({ meetingId: meeting._id });
   res.json({
     success: true,
     summary: formatSummary(doc),
@@ -197,9 +197,9 @@ export const createFollowUpEmail = asyncHandler(async (req, res) => {
   await assertAccess(meeting, req.userId);
 
   const [participants, summaryDoc, actionItems] = await Promise.all([
-    getCollection(COLLECTIONS.PARTICIPANTS).find({ meetingId: meeting._id }).toArray(),
-    getCollection(COLLECTIONS.AI_SUMMARIES).findOne({ meetingId: meeting._id }),
-    getCollection(COLLECTIONS.ACTION_ITEMS).find({ meetingId: meeting._id }).toArray(),
+    await (await getCollection(COLLECTIONS.PARTICIPANTS)).find({ meetingId: meeting._id }).toArray(),
+    await (await getCollection(COLLECTIONS.AI_SUMMARIES)).findOne({ meetingId: meeting._id }),
+    await (await getCollection(COLLECTIONS.ACTION_ITEMS)).find({ meetingId: meeting._id }).toArray(),
   ]);
 
   if (!summaryDoc) {
@@ -239,7 +239,7 @@ export const askAiAssistant = asyncHandler(async (req, res) => {
   }
 
   // Fetch recent transcript lines across authorized meetings and score relevance
-  const rawTranscripts = await getCollection(COLLECTIONS.TRANSCRIPTS)
+  const rawTranscripts = await (await getCollection(COLLECTIONS.TRANSCRIPTS))
     .find({ meetingId: { $in: targetMeetingIds } })
     .sort({ timestamp: -1 })
     .limit(400)
@@ -254,7 +254,7 @@ export const askAiAssistant = asyncHandler(async (req, res) => {
     });
   }
 
-  const meetingDocs = await getCollection(COLLECTIONS.MEETINGS)
+  const meetingDocs = await (await getCollection(COLLECTIONS.MEETINGS))
     .find({ _id: { $in: targetMeetingIds } }, { projection: { title: 1, roomCode: 1 } })
     .toArray();
   const meetingMap = new Map(meetingDocs.map((m) => [m._id.toString(), m]));
@@ -336,7 +336,7 @@ export const listActionItems = asyncHandler(async (req, res) => {
     filter.assigneeName = new RegExp(safe, 'i');
   }
 
-  const docs = await getCollection(COLLECTIONS.ACTION_ITEMS)
+  const docs = await (await getCollection(COLLECTIONS.ACTION_ITEMS))
     .find(filter)
     .sort({ createdAt: -1 })
     .limit(200)
@@ -375,7 +375,7 @@ export const createActionItem = asyncHandler(async (req, res) => {
     updatedAt: now,
   };
 
-  const result = await getCollection(COLLECTIONS.ACTION_ITEMS).insertOne(doc);
+  const result = await (await getCollection(COLLECTIONS.ACTION_ITEMS)).insertOne(doc);
   res.status(201).json({
     success: true,
     actionItem: formatActionItem({ ...doc, _id: result.insertedId }),
@@ -386,12 +386,12 @@ export const updateActionItem = asyncHandler(async (req, res) => {
   const { taskId } = req.params;
   if (!ObjectId.isValid(taskId)) throw new ApiError(400, 'Invalid action item ID.');
 
-  const col = getCollection(COLLECTIONS.ACTION_ITEMS);
+  const col = await getCollection(COLLECTIONS.ACTION_ITEMS);
   const existing = await col.findOne({ _id: new ObjectId(taskId) });
   if (!existing) throw new ApiError(404, 'Action item not found.');
 
   if (existing.meetingId) {
-    const meeting = await getCollection(COLLECTIONS.MEETINGS).findOne({ _id: existing.meetingId });
+    const meeting = await (await getCollection(COLLECTIONS.MEETINGS)).findOne({ _id: existing.meetingId });
     await assertAccess(meeting, req.userId);
   } else if (existing.ownerId?.toString() !== req.userId.toString()) {
     throw new ApiError(403, 'Access denied.');
@@ -415,12 +415,12 @@ export const deleteActionItem = asyncHandler(async (req, res) => {
   const { taskId } = req.params;
   if (!ObjectId.isValid(taskId)) throw new ApiError(400, 'Invalid action item ID.');
 
-  const col = getCollection(COLLECTIONS.ACTION_ITEMS);
+  const col = await getCollection(COLLECTIONS.ACTION_ITEMS);
   const existing = await col.findOne({ _id: new ObjectId(taskId) });
   if (!existing) throw new ApiError(404, 'Action item not found.');
 
   if (existing.meetingId) {
-    const meeting = await getCollection(COLLECTIONS.MEETINGS).findOne({ _id: existing.meetingId });
+    const meeting = await (await getCollection(COLLECTIONS.MEETINGS)).findOne({ _id: existing.meetingId });
     await assertAccess(meeting, req.userId);
   } else if (existing.ownerId?.toString() !== req.userId.toString()) {
     throw new ApiError(403, 'Access denied.');

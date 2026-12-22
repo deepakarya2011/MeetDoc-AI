@@ -80,7 +80,7 @@ export async function requireAuth(req, res, next) {
       throw new ApiError(401, 'Invalid session token.');
     }
 
-    const user = await getCollection(COLLECTIONS.USERS).findOne(
+    const user = await (await getCollection(COLLECTIONS.USERS)).findOne(
       { _id: new ObjectId(decoded.sub) },
       { projection: { passwordHash: 0 } }
     );

@@ -6,7 +6,7 @@ import { ApiError, asyncHandler } from '../utils/errors.js';
 import { normalizeRoomCode } from '../utils/meetingCode.js';
 
 async function findMeeting(identifier) {
-  const meetings = getCollection(COLLECTIONS.MEETINGS);
+  const meetings = await getCollection(COLLECTIONS.MEETINGS);
   if (ObjectId.isValid(identifier) && String(new ObjectId(identifier)) === identifier) {
     const byId = await meetings.findOne({ _id: new ObjectId(identifier) });
     if (byId) return byId;
@@ -19,7 +19,7 @@ async function assertAccess(meeting, userId, inviteToken = '') {
   if (meeting.hostId.toString() === userId.toString()) return;
   if (!meeting.isPrivate) return;
   if (inviteToken && meeting.inviteToken && inviteToken === meeting.inviteToken) return;
-  const participant = await getCollection(COLLECTIONS.PARTICIPANTS).findOne({
+  const participant = await (await getCollection(COLLECTIONS.PARTICIPANTS)).findOne({
     meetingId: meeting._id,
     userId,
   });
@@ -172,7 +172,7 @@ export const getTranscripts = asyncHandler(async (req, res) => {
     query.$or = [{ text: new RegExp(escaped, 'i') }, { speakerName: new RegExp(escaped, 'i') }];
   }
 
-  const col = getCollection(COLLECTIONS.TRANSCRIPTS);
+  const col = await getCollection(COLLECTIONS.TRANSCRIPTS);
   const [total, docs] = await Promise.all([
     col.countDocuments(query),
     col.find(query).sort({ startTime: 1, createdAt: 1 }).skip(skip).limit(limit).toArray(),
@@ -206,7 +206,7 @@ export const saveTranscriptSegment = asyncHandler(async (req, res) => {
 
   await assertAccess(meeting, req.userId, invite);
 
-  const col = getCollection(COLLECTIONS.TRANSCRIPTS);
+  const col = await getCollection(COLLECTIONS.TRANSCRIPTS);
   const now = new Date();
 
   // Duplicate prevention using clientSegmentId
@@ -263,7 +263,7 @@ export const transcribeAudioChunk = asyncHandler(async (req, res) => {
   const endTime = Number(req.body?.endTime || startTime);
   const clientSegmentId = req.body?.clientSegmentId ? String(req.body.clientSegmentId) : undefined;
 
-  const col = getCollection(COLLECTIONS.TRANSCRIPTS);
+  const col = await getCollection(COLLECTIONS.TRANSCRIPTS);
   if (clientSegmentId) {
     const existing = await col.findOne({ meetingId: meeting._id, clientSegmentId });
     if (existing) {
@@ -354,7 +354,7 @@ export const exportTranscriptTxt = asyncHandler(async (req, res) => {
   const inviteToken = typeof req.query.invite === 'string' ? req.query.invite : '';
   await assertAccess(meeting, req.userId, inviteToken);
 
-  const docs = await getCollection(COLLECTIONS.TRANSCRIPTS)
+  const docs = await (await getCollection(COLLECTIONS.TRANSCRIPTS))
     .find({ meetingId: meeting._id, isFinal: true })
     .sort({ startTime: 1, createdAt: 1 })
     .toArray();

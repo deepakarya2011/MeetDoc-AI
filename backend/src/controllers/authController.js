@@ -32,7 +32,7 @@ export const signup = asyncHandler(async (req, res) => {
   const { name, email, password } = req.validatedBody;
   const normalizedEmail = email.trim().toLowerCase();
 
-  const users = getCollection(COLLECTIONS.USERS);
+  const users = await getCollection(COLLECTIONS.USERS);
   const existing = await users.findOne({ email: normalizedEmail }, { projection: { _id: 1 } });
   if (existing) {
     throw new ApiError(409, 'Unable to create account with this email address.');
@@ -76,7 +76,7 @@ export const login = asyncHandler(async (req, res) => {
   const { email, password } = req.validatedBody;
   const normalizedEmail = email.trim().toLowerCase();
 
-  const users = getCollection(COLLECTIONS.USERS);
+  const users = await getCollection(COLLECTIONS.USERS);
   const user = await users.findOne({ email: normalizedEmail });
 
   // Prevent account enumeration & timing side-channels
@@ -125,7 +125,7 @@ export const googleAuth = asyncHandler(async (req, res) => {
   }
 
   const normalizedEmail = payload.email.trim().toLowerCase();
-  const users = getCollection(COLLECTIONS.USERS);
+  const users = await getCollection(COLLECTIONS.USERS);
   let user = await users.findOne({ email: normalizedEmail });
   const now = new Date();
 
@@ -227,7 +227,7 @@ export const logout = asyncHandler(async (req, res) => {
     try {
       const decoded = verifyToken(rawToken);
       if (decoded?.sub && ObjectId.isValid(decoded.sub)) {
-        await getCollection(COLLECTIONS.USERS).updateOne(
+        await (await getCollection(COLLECTIONS.USERS)).updateOne(
           { _id: new ObjectId(decoded.sub) },
           { $inc: { tokenVersion: 1 }, $set: { updatedAt: new Date() } }
         );
@@ -250,7 +250,7 @@ export const me = asyncHandler(async (req, res) => {
 export const forgotPassword = asyncHandler(async (req, res) => {
   const { email } = req.validatedBody;
   const normalizedEmail = email.trim().toLowerCase();
-  const user = await getCollection(COLLECTIONS.USERS).findOne(
+  const user = await (await getCollection(COLLECTIONS.USERS)).findOne(
     { email: normalizedEmail },
     { projection: { _id: 1, authProvider: 1 } }
   );
@@ -262,7 +262,7 @@ export const forgotPassword = asyncHandler(async (req, res) => {
     const expiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 mins
 
     // Invalidate any prior unused reset tokens for this user
-    const resets = getCollection(COLLECTIONS.PASSWORD_RESETS);
+    const resets = await getCollection(COLLECTIONS.PASSWORD_RESETS);
     await resets.updateMany({ userId: user._id, used: false }, { $set: { used: true } });
 
     await resets.insertOne({
@@ -289,7 +289,7 @@ export const forgotPassword = asyncHandler(async (req, res) => {
 export const resetPassword = asyncHandler(async (req, res) => {
   const { token, password } = req.validatedBody;
   const tokenHash = hashToken(token);
-  const resets = getCollection(COLLECTIONS.PASSWORD_RESETS);
+  const resets = await getCollection(COLLECTIONS.PASSWORD_RESETS);
 
   const record = await resets.findOne({
     tokenHash,
@@ -303,7 +303,7 @@ export const resetPassword = asyncHandler(async (req, res) => {
 
   const passwordHash = await hashPassword(password);
   // Increment tokenVersion to immediately revoke all previously issued sessions
-  await getCollection(COLLECTIONS.USERS).updateOne(
+  await (await getCollection(COLLECTIONS.USERS)).updateOne(
     { _id: record.userId },
     {
       $set: { passwordHash, updatedAt: new Date() },

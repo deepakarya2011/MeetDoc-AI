@@ -57,7 +57,7 @@ export const updateProfile = asyncHandler(async (req, res) => {
     };
   }
 
-  const users = getCollection(COLLECTIONS.USERS);
+  const users = await getCollection(COLLECTIONS.USERS);
   await users.updateOne({ _id: req.userId }, { $set: updateFields });
   const updated = await users.findOne({ _id: req.userId }, { projection: { passwordHash: 0 } });
 
@@ -86,7 +86,7 @@ export const uploadAvatar = asyncHandler(async (req, res) => {
     req.userId.toString()
   );
 
-  const users = getCollection(COLLECTIONS.USERS);
+  const users = await getCollection(COLLECTIONS.USERS);
   await users.updateOne(
     { _id: req.userId },
     { $set: { avatarUrl: url, avatarPublicId: publicId, updatedAt: new Date() } }
@@ -103,31 +103,31 @@ export const uploadAvatar = asyncHandler(async (req, res) => {
 export const deleteAccount = asyncHandler(async (req, res) => {
   const userId = req.userId;
 
-  const hostedMeetings = await getCollection(COLLECTIONS.MEETINGS)
+  const hostedMeetings = await (await getCollection(COLLECTIONS.MEETINGS))
     .find({ hostId: userId }, { projection: { _id: 1 } })
     .toArray();
   const hostedIds = hostedMeetings.map((m) => m._id);
 
   await Promise.all([
     // Remove user's password reset records
-    getCollection(COLLECTIONS.PASSWORD_RESETS).deleteMany({ userId }),
+    await (await getCollection(COLLECTIONS.PASSWORD_RESETS)).deleteMany({ userId }),
     // Remove participant entries for this user
-    getCollection(COLLECTIONS.PARTICIPANTS).deleteMany({ userId }),
+    await (await getCollection(COLLECTIONS.PARTICIPANTS)).deleteMany({ userId }),
     // Remove personal/owned action items
-    getCollection(COLLECTIONS.ACTION_ITEMS).deleteMany({ ownerId: userId }),
+    await (await getCollection(COLLECTIONS.ACTION_ITEMS)).deleteMany({ ownerId: userId }),
     ...(hostedIds.length
       ? [
-          getCollection(COLLECTIONS.TRANSCRIPTS).deleteMany({ meetingId: { $in: hostedIds } }),
-          getCollection(COLLECTIONS.MESSAGES).deleteMany({ meetingId: { $in: hostedIds } }),
-          getCollection(COLLECTIONS.AI_SUMMARIES).deleteMany({ meetingId: { $in: hostedIds } }),
-          getCollection(COLLECTIONS.ACTION_ITEMS).deleteMany({ meetingId: { $in: hostedIds } }),
-          getCollection(COLLECTIONS.INVITATIONS).deleteMany({ meetingId: { $in: hostedIds } }),
-          getCollection(COLLECTIONS.PARTICIPANTS).deleteMany({ meetingId: { $in: hostedIds } }),
-          getCollection(COLLECTIONS.MEETINGS).deleteMany({ _id: { $in: hostedIds } }),
+          await (await getCollection(COLLECTIONS.TRANSCRIPTS)).deleteMany({ meetingId: { $in: hostedIds } }),
+          await (await getCollection(COLLECTIONS.MESSAGES)).deleteMany({ meetingId: { $in: hostedIds } }),
+          await (await getCollection(COLLECTIONS.AI_SUMMARIES)).deleteMany({ meetingId: { $in: hostedIds } }),
+          await (await getCollection(COLLECTIONS.ACTION_ITEMS)).deleteMany({ meetingId: { $in: hostedIds } }),
+          await (await getCollection(COLLECTIONS.INVITATIONS)).deleteMany({ meetingId: { $in: hostedIds } }),
+          await (await getCollection(COLLECTIONS.PARTICIPANTS)).deleteMany({ meetingId: { $in: hostedIds } }),
+          await (await getCollection(COLLECTIONS.MEETINGS)).deleteMany({ _id: { $in: hostedIds } }),
         ]
       : []),
     // Remove user account document
-    getCollection(COLLECTIONS.USERS).deleteOne({ _id: userId }),
+    await (await getCollection(COLLECTIONS.USERS)).deleteOne({ _id: userId }),
   ]);
 
   clearAuthCookie(res);

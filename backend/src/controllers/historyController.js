@@ -19,11 +19,11 @@ function formatSeconds(sec = 0) {
 }
 
 async function getAccessibleMeetingIds(userId) {
-  const participants = await getCollection(COLLECTIONS.PARTICIPANTS)
+  const participants = await (await getCollection(COLLECTIONS.PARTICIPANTS))
     .find({ userId }, { projection: { meetingId: 1 } })
     .toArray();
   const joinedIds = participants.map((p) => p.meetingId);
-  const hosted = await getCollection(COLLECTIONS.MEETINGS)
+  const hosted = await (await getCollection(COLLECTIONS.MEETINGS))
     .find({ hostId: userId }, { projection: { _id: 1 } })
     .toArray();
   const map = new Map();
@@ -33,7 +33,7 @@ async function getAccessibleMeetingIds(userId) {
 }
 
 async function findMeeting(identifier) {
-  const meetings = getCollection(COLLECTIONS.MEETINGS);
+  const meetings = await getCollection(COLLECTIONS.MEETINGS);
   if (ObjectId.isValid(identifier) && String(new ObjectId(identifier)) === identifier) {
     const byId = await meetings.findOne({ _id: new ObjectId(identifier) });
     if (byId) return byId;
@@ -45,7 +45,7 @@ async function assertAccess(meeting, userId) {
   if (!meeting) throw new ApiError(404, 'Meeting not found.');
   if (meeting.hostId.toString() === userId.toString()) return;
   if (!meeting.isPrivate) return;
-  const participant = await getCollection(COLLECTIONS.PARTICIPANTS).findOne({
+  const participant = await (await getCollection(COLLECTIONS.PARTICIPANTS)).findOne({
     meetingId: meeting._id,
     userId,
   });
@@ -83,7 +83,7 @@ export const getHistoryMeetings = asyncHandler(async (req, res) => {
   // Filter by participant name or email
   if (String(participant).trim()) {
     const pRegex = new RegExp(escapeRegex(String(participant).trim()), 'i');
-    const matches = await getCollection(COLLECTIONS.PARTICIPANTS)
+    const matches = await (await getCollection(COLLECTIONS.PARTICIPANTS))
       .find(
         {
           meetingId: { $in: accessibleIds },
@@ -130,7 +130,7 @@ export const getHistoryMeetings = asyncHandler(async (req, res) => {
   }
 
   const sortOrder = sort === 'oldest' ? 1 : -1;
-  const meetingsCol = getCollection(COLLECTIONS.MEETINGS);
+  const meetingsCol = await getCollection(COLLECTIONS.MEETINGS);
 
   const [total, docs] = await Promise.all([
     meetingsCol.countDocuments(filter),
@@ -148,13 +148,13 @@ export const getHistoryMeetings = asyncHandler(async (req, res) => {
 
   if (docIds.length) {
     const [tAgg, summaries] = await Promise.all([
-      getCollection(COLLECTIONS.TRANSCRIPTS)
+      await (await getCollection(COLLECTIONS.TRANSCRIPTS))
         .aggregate([
           { $match: { meetingId: { $in: docIds } } },
           { $group: { _id: '$meetingId', count: { $sum: 1 } } },
         ])
         .toArray(),
-      getCollection(COLLECTIONS.AI_SUMMARIES)
+      await (await getCollection(COLLECTIONS.AI_SUMMARIES))
         .find({ meetingId: { $in: docIds } }, { projection: { meetingId: 1 } })
         .toArray(),
     ]);
@@ -259,7 +259,7 @@ export const searchTranscriptsGlobal = asyncHandler(async (req, res) => {
     if (Object.keys(filter.timestamp).length === 0) delete filter.timestamp;
   }
 
-  const transcriptsCol = getCollection(COLLECTIONS.TRANSCRIPTS);
+  const transcriptsCol = await getCollection(COLLECTIONS.TRANSCRIPTS);
   const [total, docs] = await Promise.all([
     transcriptsCol.countDocuments(filter),
     transcriptsCol
@@ -275,7 +275,7 @@ export const searchTranscriptsGlobal = asyncHandler(async (req, res) => {
   );
   const meetingMap = new Map();
   if (meetingIds.length) {
-    const meetingDocs = await getCollection(COLLECTIONS.MEETINGS)
+    const meetingDocs = await (await getCollection(COLLECTIONS.MEETINGS))
       .find({ _id: { $in: meetingIds } }, { projection: { title: 1, roomCode: 1 } })
       .toArray();
     for (const m of meetingDocs) meetingMap.set(m._id.toString(), m);
@@ -315,16 +315,16 @@ export const getMeetingArchive = asyncHandler(async (req, res) => {
   await assertAccess(meeting, req.userId);
 
   const [participants, aiSummary, actionItems, transcriptCount] = await Promise.all([
-    getCollection(COLLECTIONS.PARTICIPANTS)
+    await (await getCollection(COLLECTIONS.PARTICIPANTS))
       .find({ meetingId: meeting._id })
       .sort({ role: 1, joinedAt: 1 })
       .toArray(),
-    getCollection(COLLECTIONS.AI_SUMMARIES).findOne({ meetingId: meeting._id }),
-    getCollection(COLLECTIONS.ACTION_ITEMS)
+    await (await getCollection(COLLECTIONS.AI_SUMMARIES)).findOne({ meetingId: meeting._id }),
+    await (await getCollection(COLLECTIONS.ACTION_ITEMS))
       .find({ meetingId: meeting._id })
       .sort({ createdAt: 1 })
       .toArray(),
-    getCollection(COLLECTIONS.TRANSCRIPTS).countDocuments({ meetingId: meeting._id }),
+    await (await getCollection(COLLECTIONS.TRANSCRIPTS)).countDocuments({ meetingId: meeting._id }),
   ]);
 
   res.json({
@@ -384,11 +384,11 @@ export const exportMeetingTranscript = asyncHandler(async (req, res) => {
   await assertAccess(meeting, req.userId);
 
   const [participants, transcripts] = await Promise.all([
-    getCollection(COLLECTIONS.PARTICIPANTS)
+    await (await getCollection(COLLECTIONS.PARTICIPANTS))
       .find({ meetingId: meeting._id })
       .sort({ role: 1, joinedAt: 1 })
       .toArray(),
-    getCollection(COLLECTIONS.TRANSCRIPTS)
+    await (await getCollection(COLLECTIONS.TRANSCRIPTS))
       .find({ meetingId: meeting._id })
       .sort({ startTime: 1, createdAt: 1 })
       .toArray(),
