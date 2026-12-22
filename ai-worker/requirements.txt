@@ -1,0 +1,11 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-dotenv==1.0.1
+python-multipart==0.0.20
+pydantic==2.10.4
+pydantic-settings==2.7.0
+httpx==0.28.1
+
+# Multilingual ASR (CPU int8 dev / optional CUDA float16 prod)
+# Install on Render/Railway or locally to enable real audio transcription:
+faster-whisper==1.1.0

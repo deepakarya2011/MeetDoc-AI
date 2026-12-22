@@ -1,0 +1,53 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    min-height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #0B0E15;
+    color: #f8fafc;
+    overflow-x: hidden;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+  }
+}
+
+.ambient-app-bg,
+.bg-subtle-grid {
+  background-color: #0B0E15;
+}
+
+@layer components {
+  .glass-shell {
+    @apply bg-[#0B0E15] w-full min-h-screen;
+  }
+
+  .glass-surface {
+    @apply bg-[#141821]/90 backdrop-blur-2xl border border-white/[0.08] shadow-[0_20px_60px_rgba(0,0,0,0.45)];
+  }
+
+  .glass-card {
+    @apply bg-[#151A24]/85 backdrop-blur-xl border border-white/[0.07] rounded-[20px] shadow-[0_10px_28px_rgba(0,0,0,0.24)];
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-[#3EC875] px-4 py-2.5 text-sm font-semibold text-[#0B1710] shadow-[0_6px_20px_rgba(62,200,117,0.28)] transition-all duration-200 hover:bg-[#4AD883] focus:outline-none focus:ring-2 focus:ring-[#4ADE80]/45 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-[#1F2530]/90 px-4 py-2.5 text-sm font-medium text-slate-200 transition-all duration-200 hover:bg-[#28303E] hover:text-white focus:outline-none focus:ring-2 focus:ring-white/15 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .input-field {
+    @apply w-full rounded-xl border border-white/[0.08] bg-[#0F131B] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-[#7D8593] transition-colors focus:border-[#4ADE80]/60 focus:bg-[#0B0E15] focus:outline-none focus:ring-2 focus:ring-[#4ADE80]/20;
+  }
+}

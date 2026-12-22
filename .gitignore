@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Environment variables (NEVER commit secrets)
+.env
+.env.*
+!.env.example
+!**/.env.example
+
+# Build outputs
+dist/
+build/
+.vercel/
+
+# Logs & temp
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+uploads/
+tmp/
+
+# Downloaded AI / ASR model weights & caches
+models/
+.cache/
+*.bin
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.gguf
