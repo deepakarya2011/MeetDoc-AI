@@ -3,190 +3,308 @@ import { Track } from 'livekit-client';
 import { transcriptService } from '../services/transcriptService';
 
 const TARGET_SAMPLE_RATE = 16000;
-const PROCESSOR_BUFFER_SIZE = 4096; // ~256ms at 16kHz / ~85ms at 48kHz
+const PROCESSOR_BUFFER_SIZE = 4096;
+const SILENCE_RMS_THRESHOLD = 0.012;
+const MIN_PARTIAL_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.8); // ~0.8s speech before first partial
+const PARTIAL_INTERVAL_MS = 1100; // Rolling partial refresh cadence (CPU/GPU balanced)
+const SILENCE_FINALIZE_MS = 900; // Finalize after ~900ms pause
+const MAX_UTTERANCE_SAMPLES = TARGET_SAMPLE_RATE * 14; // Cap utterance at 14s
+const OVERLAP_SAMPLES = Math.floor(TARGET_SAMPLE_RATE * 0.25);
 
-function downsampleToInt16(float32Input, inputSampleRate) {
+function downsampleToFloat32(input, inputSampleRate) {
   if (inputSampleRate === TARGET_SAMPLE_RATE) {
-    const out = new Int16Array(float32Input.length);
-    for (let i = 0; i < float32Input.length; i++) {
-      const s = Math.max(-1, Math.min(1, float32Input[i]));
-      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
-    return out;
+    return new Float32Array(input);
   }
-
   const ratio = inputSampleRate / TARGET_SAMPLE_RATE;
-  const newLength = Math.floor(float32Input.length / ratio);
-  const out = new Int16Array(newLength);
+  const newLength = Math.floor(input.length / ratio);
+  const out = new Float32Array(newLength);
   for (let i = 0; i < newLength; i++) {
     const start = Math.floor(i * ratio);
-    const end = Math.min(float32Input.length, Math.floor((i + 1) * ratio));
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
     let sum = 0;
     let count = 0;
     for (let j = start; j < end; j++) {
-      sum += float32Input[j];
+      sum += input[j];
       count++;
     }
-    const avg = count > 0 ? sum / count : 0;
-    const s = Math.max(-1, Math.min(1, avg));
-    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    out[i] = count > 0 ? sum / count : 0;
   }
   return out;
 }
 
+function computeRms(samples) {
+  if (!samples.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) {
+    sum += samples[i] * samples[i];
+  }
+  return Math.sqrt(sum / samples.length);
+}
+
+function concatFloat32(a, b) {
+  const out = new Float32Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
 /**
- * Real-time Google Meet-style streaming transcription hook:
- * - Captures local LiveKit microphone audio track via Web Audio API
- * - Streams 16kHz mono Int16 PCM frames continuously over authenticated WebSocket
- * - Emits instant partial updates (in-place by segmentId) and finalized captions
- * - Persists ONLY finalized segments to MongoDB (idempotent clientSegmentId)
- * - Auto-reconnects on network interruptions without blocking WebRTC calls
+ * 100% Client-Side Browser AI Transcription (Transformers.js + ONNX Whisper)
+ * - Runs inside a dedicated Web Worker (WebGPU preferred, WASM CPU fallback)
+ * - Raw microphone audio NEVER leaves the participant's device
+ * - Clones LiveKit's mic track so real-time WebRTC audio is never disturbed
+ * - Only finalized text segments are persisted to MongoDB (idempotent clientSegmentId)
  */
 export function useLiveTranscription({
   roomCode,
   inviteToken = '',
   localParticipant,
   isMicrophoneEnabled,
+  meetingStartedAt,
   language = 'auto',
   enabled = true,
+  speakerId = '',
+  speakerName = '',
   speakerAvatar = '',
   onTranscript,
 }) {
+  const deviceMemory = typeof navigator !== 'undefined' ? navigator.deviceMemory || null : null;
+  const lowMemoryWarning = Boolean(deviceMemory && deviceMemory < 4);
+
   const [workerStatus, setWorkerStatus] = useState({
-    checked: false,
-    reachable: false,
-    configured: false,
-    streaming: false,
+    checked: true,
+    reachable: true, // Always local on-device
+    configured: true,
+    streaming: true,
+    localMode: true,
+    modelReady: false,
+    modelLoading: false,
+    device: null, // 'webgpu' | 'wasm'
+    model: 'onnx-community/whisper-base',
+    progress: 0,
+    progressFile: '',
+    lowMemoryWarning,
   });
-  const [recordingState, setRecordingState] = useState('idle'); // idle | listening | paused | muted | error
+  const [recordingState, setRecordingState] = useState('idle'); // idle | loading | listening | paused | muted | error
   const [lastError, setLastError] = useState('');
 
-  const wsRef = useRef(null);
+  const workerRef = useRef(null);
+  const busyRef = useRef(false);
+  const pendingFinalRef = useRef(null);
   const languageRef = useRef(language);
   const onTranscriptRef = useRef(onTranscript);
-  const speakerAvatarRef = useRef(speakerAvatar);
-  const reconnectAttemptRef = useRef(0);
-  const reconnectTimerRef = useRef(null);
+  const speakerMetaRef = useRef({ speakerId, speakerName, speakerAvatar });
+  const localParticipantRef = useRef(localParticipant);
+  const meetingStartMsRef = useRef(
+    meetingStartedAt ? new Date(meetingStartedAt).getTime() : Date.now()
+  );
 
   languageRef.current = language;
   onTranscriptRef.current = onTranscript;
-  speakerAvatarRef.current = speakerAvatar;
+  speakerMetaRef.current = { speakerId, speakerName, speakerAvatar };
+  localParticipantRef.current = localParticipant;
+  if (meetingStartedAt) {
+    meetingStartMsRef.current = new Date(meetingStartedAt).getTime();
+  }
 
-  // Send live language switches without dropping the WebSocket connection
-  useEffect(() => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'config', language }));
+  const dispatchTranscription = useCallback((job) => {
+    const worker = workerRef.current;
+    if (!worker) return;
+    if (busyRef.current) {
+      // If busy and a finalization arrives, queue it so the last sentence is never lost
+      if (job.isFinal) pendingFinalRef.current = job;
+      return;
     }
-  }, [language]);
-
-  // Check AI worker health on mount
-  useEffect(() => {
-    let alive = true;
-    transcriptService
-      .getWorkerHealth()
-      .then((res) => {
-        if (!alive) return;
-        setWorkerStatus({
-          checked: true,
-          reachable: Boolean(res.reachable),
-          configured: Boolean(res.configured),
-          streaming: Boolean(res.worker?.asr?.streaming_enabled),
-          model: res.worker?.asr?.model,
-        });
-      })
-      .catch(() => {
-        if (!alive) return;
-        setWorkerStatus({ checked: true, reachable: false, configured: false, streaming: false });
-      });
-    return () => {
-      alive = false;
-    };
+    busyRef.current = true;
+    worker.postMessage(
+      {
+        type: 'transcribe',
+        segmentId: job.segmentId,
+        audio: job.audio,
+        language: job.language,
+        startTime: job.startTime,
+        endTime: job.endTime,
+        isFinal: job.isFinal,
+      },
+      [job.audio.buffer] // Zero-copy transfer
+    );
   }, []);
 
-  const handleWorkerMessage = useCallback(
-    async (raw) => {
-      let msg;
-      try {
-        msg = JSON.parse(raw);
-      } catch {
-        return;
-      }
-
-      if (msg.type === 'ready') {
-        reconnectAttemptRef.current = 0;
-        setLastError('');
-        setRecordingState('listening');
-        return;
-      }
-
-      if (msg.type === 'error') {
-        setLastError(msg.message || 'Temporary transcription error');
-        return;
-      }
-
-      if (msg.type === 'partial' || msg.type === 'final') {
-        const entry = {
-          id: msg.segmentId,
-          clientSegmentId: msg.segmentId,
-          speakerId: msg.speakerId,
-          speakerName: msg.speakerName,
-          speakerAvatar: speakerAvatarRef.current || '',
-          text: msg.text,
-          language: msg.language || languageRef.current,
-          detectedLanguage: msg.detectedLanguage || null,
-          startTime: Number(msg.startTime || 0),
-          endTime: Number(msg.endTime || 0),
-          isFinal: msg.type === 'final',
-          processingMs: msg.processingMs || 0,
-        };
-
-        // Emit immediately for instant progressive captions & LiveKit Data Channel broadcast
-        onTranscriptRef.current?.(entry, msg.type === 'final');
-
-        // Persist finalized segment ONCE to MongoDB (idempotent via clientSegmentId)
-        if (msg.type === 'final') {
-          try {
-            const saved = await transcriptService.saveSegment(roomCode, {
-              text: entry.text,
-              language: ['auto', 'en', 'hi', 'hinglish'].includes(entry.language)
-                ? entry.language
-                : 'auto',
-              detectedLanguage: entry.detectedLanguage,
-              startTime: entry.startTime,
-              endTime: entry.endTime,
-              isFinal: true,
-              clientSegmentId: entry.clientSegmentId,
-              invite: inviteToken,
-              source: 'ai-worker-stream',
-            });
-            if (saved?.transcript) {
-              onTranscriptRef.current?.(saved.transcript, true);
-            }
-          } catch {
-            // Non-fatal: caption is already displayed in room
-          }
-        }
-      }
-    },
-    [roomCode, inviteToken]
-  );
-
-  // Manage continuous WebSocket PCM audio streaming
+  // Initialize Web Worker and preload local ONNX model once when transcription is enabled
   useEffect(() => {
     if (!enabled) {
       setRecordingState('paused');
       return;
     }
-    if (!isMicrophoneEnabled || !localParticipant) {
-      setRecordingState('muted');
-      return;
-    }
-    if (workerStatus.checked && !workerStatus.reachable) {
+
+    if (typeof Worker === 'undefined') {
+      setLastError('Your browser does not support Web Workers required for local transcription.');
       setRecordingState('error');
       return;
     }
-    if (!workerStatus.checked) {
+
+    if (!workerRef.current) {
+      const worker = new Worker(new URL('../workers/asrWorker.js', import.meta.url), {
+        type: 'module',
+      });
+      workerRef.current = worker;
+
+      worker.onmessage = async (event) => {
+        const msg = event.data;
+        if (!msg) return;
+
+        if (msg.type === 'status') {
+          if (msg.status === 'loading') {
+            setWorkerStatus((prev) => ({
+              ...prev,
+              modelLoading: true,
+              device: msg.device,
+              model: msg.model,
+            }));
+            setRecordingState('loading');
+          } else if (msg.status === 'fallback') {
+            setWorkerStatus((prev) => ({ ...prev, device: 'wasm' }));
+          }
+          return;
+        }
+
+        if (msg.type === 'progress') {
+          setWorkerStatus((prev) => ({
+            ...prev,
+            modelLoading: true,
+            device: msg.device || prev.device,
+            progress: msg.progress !== null ? msg.progress : prev.progress,
+            progressFile: msg.file || prev.progressFile,
+          }));
+          return;
+        }
+
+        if (msg.type === 'ready') {
+          setWorkerStatus((prev) => ({
+            ...prev,
+            modelReady: true,
+            modelLoading: false,
+            progress: 100,
+            device: msg.device,
+            model: msg.model,
+          }));
+          setLastError('');
+          return;
+        }
+
+        if (msg.type === 'error') {
+          busyRef.current = false;
+          setLastError(msg.message || 'Local AI transcription error.');
+          if (msg.phase === 'load') {
+            setWorkerStatus((prev) => ({ ...prev, modelLoading: false, modelReady: false }));
+            setRecordingState('error');
+          }
+          return;
+        }
+
+        if (msg.type === 'result') {
+          busyRef.current = false;
+          const text = String(msg.text || '').trim();
+          const meta = speakerMetaRef.current;
+
+          if (text) {
+            const entry = {
+              id: msg.segmentId,
+              clientSegmentId: msg.segmentId,
+              speakerId: meta.speakerId || localParticipantRef.current?.identity || '',
+              speakerName: meta.speakerName || localParticipantRef.current?.name || 'Participant',
+              speakerAvatar: meta.speakerAvatar || '',
+              text,
+              language: msg.language || languageRef.current,
+              startTime: Number(msg.startTime || 0),
+              endTime: Number(msg.endTime || 0),
+              isFinal: Boolean(msg.isFinal),
+              processingMs: msg.processingMs || 0,
+              source: `browser-${msg.device || 'wasm'}`,
+            };
+
+            onTranscriptRef.current?.(entry, Boolean(msg.isFinal));
+
+            // Persist ONLY finalized text segments to MongoDB (raw audio never leaves browser)
+            if (msg.isFinal) {
+              try {
+                const saved = await transcriptService.saveSegment(roomCode, {
+                  text: entry.text,
+                  language: ['auto', 'en', 'hi', 'hinglish'].includes(entry.language)
+                    ? entry.language
+                    : 'auto',
+                  startTime: entry.startTime,
+                  endTime: entry.endTime,
+                  isFinal: true,
+                  clientSegmentId: entry.clientSegmentId,
+                  invite: inviteToken,
+                  source: entry.source,
+                });
+                if (saved?.transcript) {
+                  onTranscriptRef.current?.(saved.transcript, true);
+                }
+              } catch {
+                // Non-fatal: finalized text is already displayed in-room
+              }
+            }
+          }
+
+          // Run any queued finalization immediately
+          if (pendingFinalRef.current) {
+            const nextJob = pendingFinalRef.current;
+            pendingFinalRef.current = null;
+            dispatchTranscription(nextJob);
+          }
+        }
+      };
+
+      worker.onerror = (err) => {
+        busyRef.current = false;
+        setLastError(err.message || 'Speech worker encountered an error.');
+        setRecordingState('error');
+      };
+    }
+
+    workerRef.current.postMessage({ type: 'load', model: 'onnx-community/whisper-base' });
+  }, [enabled, roomCode, inviteToken, dispatchTranscription]);
+
+  // Dispose WebGPU/WASM buffers and terminate worker cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (workerRef.current) {
+        const w = workerRef.current;
+        workerRef.current = null;
+        try {
+          w.postMessage({ type: 'dispose' });
+        } catch {
+          // Ignore postMessage errors on teardown
+        }
+        setTimeout(() => {
+          try {
+            w.terminate();
+          } catch {
+            // Ignore terminate errors
+          }
+        }, 50);
+      }
+    };
+  }, []);
+
+  // Capture local LiveKit microphone audio (cloned!) for on-device VAD & inference
+  useEffect(() => {
+    if (!enabled) {
+      setRecordingState('paused');
+      return;
+    }
+    if (workerStatus.modelLoading) {
+      setRecordingState('loading');
+      return;
+    }
+    if (!workerStatus.modelReady) {
+      return;
+    }
+    if (!isMicrophoneEnabled || !localParticipant) {
+      setRecordingState('muted');
       return;
     }
 
@@ -197,8 +315,7 @@ export function useLiveTranscription({
       return;
     }
 
-    // Clone the microphone track so transcription capture NEVER interferes with
-    // LiveKit's published WebRTC audio track (prevents one-way audio issues).
+    // Clone the mic track so local transcription NEVER interferes with LiveKit call audio
     let clonedTrack = null;
     try {
       clonedTrack = mediaTrack.clone();
@@ -206,134 +323,129 @@ export function useLiveTranscription({
       clonedTrack = null;
     }
 
-    let cancelled = false;
-    let audioCtx = null;
-    let sourceNode = null;
-    let processorNode = null;
+    const captureTrack = clonedTrack || mediaTrack;
+    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = new AudioContextCtor();
+    const stream = new MediaStream([captureTrack]);
+    const sourceNode = audioCtx.createMediaStreamSource(stream);
+    const processorNode = audioCtx.createScriptProcessor(PROCESSOR_BUFFER_SIZE, 1, 1);
+    const silentGain = audioCtx.createGain();
+    silentGain.gain.value = 0;
 
-    const cleanupAudio = () => {
-      try {
-        processorNode?.disconnect();
-        sourceNode?.disconnect();
-        if (audioCtx && audioCtx.state !== 'closed') {
-          audioCtx.close().catch(() => {});
+    let preRoll = new Float32Array(0);
+    let buffer = new Float32Array(0);
+    let inSpeech = false;
+    let segmentId = '';
+    let segmentStartSec = 0;
+    let lastVoiceMs = 0;
+    let lastPartialMs = 0;
+
+    const finalize = (nowMs) => {
+      if (buffer.length === 0) return;
+      const audioCopy = new Float32Array(buffer);
+      const endSec = Math.max(segmentStartSec, (nowMs - meetingStartMsRef.current) / 1000);
+      dispatchTranscription({
+        segmentId: segmentId || `${localParticipant.identity}-${nowMs}`,
+        audio: audioCopy,
+        language: languageRef.current,
+        startTime: segmentStartSec,
+        endTime: endSec,
+        isFinal: true,
+      });
+      buffer = new Float32Array(0);
+      inSpeech = false;
+      segmentId = '';
+    };
+
+    processorNode.onaudioprocess = (ev) => {
+      const raw = ev.inputBuffer.getChannelData(0);
+      const pcm = downsampleToFloat32(raw, audioCtx.sampleRate);
+      if (!pcm.length) return;
+
+      const rms = computeRms(pcm);
+      const nowMs = Date.now();
+
+      if (rms >= SILENCE_RMS_THRESHOLD) {
+        if (!inSpeech) {
+          inSpeech = true;
+          segmentId = `${localParticipant.identity}-${nowMs}`;
+          segmentStartSec = Math.max(
+            0,
+            (nowMs - meetingStartMsRef.current) / 1000 - preRoll.length / TARGET_SAMPLE_RATE
+          );
+          buffer = preRoll.length ? concatFloat32(preRoll, pcm) : pcm;
+          lastPartialMs = nowMs;
+        } else {
+          buffer = concatFloat32(buffer, pcm);
         }
+        lastVoiceMs = nowMs;
+      } else {
+        const merged = concatFloat32(preRoll, pcm);
+        preRoll = merged.length > OVERLAP_SAMPLES
+          ? merged.slice(merged.length - OVERLAP_SAMPLES)
+          : merged;
+        if (inSpeech) {
+          buffer = concatFloat32(buffer, pcm);
+        }
+      }
+
+      // Emit progressive partial captions while speaking
+      if (
+        inSpeech &&
+        buffer.length >= MIN_PARTIAL_SAMPLES &&
+        nowMs - lastPartialMs >= PARTIAL_INTERVAL_MS
+      ) {
+        lastPartialMs = nowMs;
+        const audioCopy = new Float32Array(buffer);
+        const endSec = Math.max(segmentStartSec, (nowMs - meetingStartMsRef.current) / 1000);
+        dispatchTranscription({
+          segmentId,
+          audio: audioCopy,
+          language: languageRef.current,
+          startTime: segmentStartSec,
+          endTime: endSec,
+          isFinal: false,
+        });
+      }
+
+      // Finalize on silence pause or max window
+      if (
+        inSpeech &&
+        (nowMs - lastVoiceMs >= SILENCE_FINALIZE_MS || buffer.length >= MAX_UTTERANCE_SAMPLES)
+      ) {
+        finalize(nowMs);
+      }
+    };
+
+    sourceNode.connect(processorNode);
+    processorNode.connect(silentGain);
+    silentGain.connect(audioCtx.destination);
+    setRecordingState('listening');
+
+    return () => {
+      try {
+        processorNode.disconnect();
+        sourceNode.disconnect();
+        silentGain.disconnect();
+        if (audioCtx.state !== 'closed') audioCtx.close().catch(() => {});
       } catch {
         // Ignore teardown errors
       }
-      processorNode = null;
-      sourceNode = null;
-      audioCtx = null;
-    };
-
-    const connect = async () => {
-      try {
-        const { wsUrl } = await transcriptService.getStreamTicket(roomCode, {
-          language: languageRef.current,
-          invite: inviteToken,
-        });
-        if (cancelled) return;
-
-        const ws = new WebSocket(wsUrl);
-        ws.binaryType = 'arraybuffer';
-        wsRef.current = ws;
-
-        ws.onopen = () => {
-          if (cancelled) {
-            ws.close();
-            return;
-          }
-          const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
-          audioCtx = new AudioContextCtor();
-          const captureTrack = clonedTrack || mediaTrack;
-          const stream = new MediaStream([captureTrack]);
-          sourceNode = audioCtx.createMediaStreamSource(stream);
-          processorNode = audioCtx.createScriptProcessor(PROCESSOR_BUFFER_SIZE, 1, 1);
-
-          processorNode.onaudioprocess = (ev) => {
-            if (cancelled || ws.readyState !== WebSocket.OPEN) return;
-            const input = ev.inputBuffer.getChannelData(0);
-            const pcm16 = downsampleToInt16(input, audioCtx.sampleRate);
-            if (pcm16.byteLength > 0) {
-              ws.send(pcm16.buffer);
-            }
-          };
-
-          sourceNode.connect(processorNode);
-          // Connect to destination with zero gain so browsers keep processing without echo
-          const silentGain = audioCtx.createGain();
-          silentGain.gain.value = 0;
-          processorNode.connect(silentGain);
-          silentGain.connect(audioCtx.destination);
-        };
-
-        ws.onmessage = (ev) => {
-          if (typeof ev.data === 'string') {
-            handleWorkerMessage(ev.data);
-          }
-        };
-
-        ws.onerror = () => {
-          setLastError('Streaming connection interrupted.');
-        };
-
-        ws.onclose = () => {
-          cleanupAudio();
-          wsRef.current = null;
-          if (cancelled) return;
-          setRecordingState('idle');
-          // Exponential backoff reconnect (up to 8s)
-          const attempt = reconnectAttemptRef.current;
-          if (attempt < 5) {
-            reconnectAttemptRef.current = attempt + 1;
-            const delay = Math.min(8000, 1000 * Math.pow(2, attempt));
-            reconnectTimerRef.current = setTimeout(connect, delay);
-          } else {
-            setRecordingState('error');
-          }
-        };
-      } catch (err) {
-        if (cancelled) return;
-        setLastError(err.message);
-        setRecordingState('error');
-      }
-    };
-
-    connect();
-
-    return () => {
-      cancelled = true;
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-      if (wsRef.current) {
-        try {
-          if (wsRef.current.readyState === WebSocket.OPEN) {
-            wsRef.current.send(JSON.stringify({ type: 'flush' }));
-          }
-          wsRef.current.close();
-        } catch {
-          // Ignore close errors
-        }
-        wsRef.current = null;
-      }
-      cleanupAudio();
       if (clonedTrack) {
         try {
           clonedTrack.stop();
         } catch {
           // Ignore stop errors
         }
-        clonedTrack = null;
       }
     };
   }, [
     enabled,
+    workerStatus.modelLoading,
+    workerStatus.modelReady,
     isMicrophoneEnabled,
     localParticipant,
-    workerStatus.checked,
-    workerStatus.reachable,
-    roomCode,
-    inviteToken,
-    handleWorkerMessage,
+    dispatchTranscription,
   ]);
 
   return {

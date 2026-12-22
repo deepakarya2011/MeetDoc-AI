@@ -248,8 +248,11 @@ function MeetingRoomContent({ meeting, inviteToken, isHost, onLeave, onEndMeetin
     inviteToken,
     localParticipant,
     isMicrophoneEnabled,
+    meetingStartedAt: meeting.startedAt,
     language: transcriptLang,
     enabled: transcriptEnabled,
+    speakerId: user?.id || localParticipant?.identity || '',
+    speakerName: user?.name || localParticipant?.name || 'Participant',
     speakerAvatar: user?.avatarUrl || '',
     onTranscript: handleLocalTranscript,
   });

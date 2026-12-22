@@ -50,13 +50,44 @@ class TranscriptionService:
         self._lock = threading.Lock()
         self._load_error: Optional[str] = None
         self._loaded_at: Optional[float] = None
+        self._active_device: Optional[str] = None
+        self._active_compute_type: Optional[str] = None
+        self._fallback_used: bool = False
+
+    def _resolve_device_and_compute(self) -> tuple[str, str]:
+        req_device = self.settings.asr_device
+        req_compute = self.settings.asr_compute_type
+
+        if req_device == "auto":
+            try:
+                import ctranslate2
+
+                if ctranslate2.get_cuda_device_count() > 0:
+                    supported = ctranslate2.get_supported_compute_types("cuda")
+                    if req_compute != "auto" and req_compute in supported:
+                        return "cuda", req_compute
+                    if "float16" in supported:
+                        return "cuda", "float16"
+                    if "int8_float16" in supported:
+                        return "cuda", "int8_float16"
+                    return "cuda", "float32"
+            except Exception as exc:
+                logger.warning("CUDA probe failed, using CPU: %s", exc)
+            return "cpu", "int8" if req_compute == "auto" else req_compute
+
+        if req_compute == "auto":
+            return req_device, "float16" if req_device == "cuda" else "int8"
+        return req_device, req_compute
 
     def status(self) -> dict:
         return {
             "provider": self.settings.asr_provider,
             "model": self.settings.whisper_model,
-            "device": self.settings.asr_device,
-            "compute_type": self.settings.asr_compute_type,
+            "configured_device": self.settings.asr_device,
+            "configured_compute_type": self.settings.asr_compute_type,
+            "device": self._active_device or self.settings.asr_device,
+            "compute_type": self._active_compute_type or self.settings.asr_compute_type,
+            "fallback_used": self._fallback_used,
             "model_loaded": self._model is not None,
             "streaming_enabled": True,
             "load_error": self._load_error,
@@ -71,25 +102,52 @@ class TranscriptionService:
                 return self._model
 
             if self.settings.asr_provider == "faster-whisper":
-                try:
-                    from faster_whisper import WhisperModel
+                from faster_whisper import WhisperModel
 
+                device, compute_type = self._resolve_device_and_compute()
+                try:
                     logger.info(
                         "Loading reusable faster-whisper model=%s device=%s compute_type=%s",
                         self.settings.whisper_model,
-                        self.settings.asr_device,
-                        self.settings.asr_compute_type,
+                        device,
+                        compute_type,
                     )
                     self._model = WhisperModel(
                         self.settings.whisper_model,
-                        device=self.settings.asr_device,
-                        compute_type=self.settings.asr_compute_type,
+                        device=device,
+                        compute_type=compute_type,
                     )
+                    self._active_device = device
+                    self._active_compute_type = compute_type
+                    self._fallback_used = False
                     self._loaded_at = time.time()
                     self._load_error = None
-                    logger.info("Faster-whisper model loaded and ready for streaming.")
+                    logger.info("Faster-whisper loaded on %s (%s).", device, compute_type)
                     return self._model
                 except Exception as exc:
+                    if device == "cuda":
+                        logger.warning(
+                            "CUDA initialization failed (%s). Falling back to CPU (int8)...",
+                            exc,
+                        )
+                        try:
+                            self._model = WhisperModel(
+                                self.settings.whisper_model,
+                                device="cpu",
+                                compute_type="int8",
+                            )
+                            self._active_device = "cpu"
+                            self._active_compute_type = "int8"
+                            self._fallback_used = True
+                            self._loaded_at = time.time()
+                            self._load_error = None
+                            logger.info("Faster-whisper loaded on CPU fallback (int8).")
+                            return self._model
+                        except Exception as cpu_exc:
+                            self._load_error = str(cpu_exc)
+                            logger.exception("CPU fallback model load failed")
+                            raise RuntimeError("ASR model failed to load on both GPU and CPU.") from cpu_exc
+
                     self._load_error = str(exc)
                     logger.exception("Failed to load faster-whisper model")
                     raise RuntimeError("ASR model failed to load.") from exc

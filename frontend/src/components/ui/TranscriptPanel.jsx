@@ -82,12 +82,17 @@ export function TranscriptPanel({
 
   const statusBadge = () => {
     if (!enabled) return <Badge variant="default">Paused</Badge>;
-    if (recordingState === 'listening') return <Badge variant="emerald">Live</Badge>;
-    if (recordingState === 'muted') return <Badge variant="amber">Mic Muted</Badge>;
-    if (recordingState === 'error' || (workerStatus.checked && !workerStatus.reachable)) {
-      return <Badge variant="rose">Worker Offline</Badge>;
+    if (workerStatus.modelLoading) return <Badge variant="violet">Loading {workerStatus.progress || 0}%</Badge>;
+    if (recordingState === 'listening') {
+      return (
+        <Badge variant="emerald">
+          Live · {workerStatus.device === 'webgpu' ? 'WebGPU' : 'CPU'}
+        </Badge>
+      );
     }
-    return <Badge variant="blue">Connecting</Badge>;
+    if (recordingState === 'muted') return <Badge variant="amber">Mic Muted</Badge>;
+    if (recordingState === 'error') return <Badge variant="rose">Model Error</Badge>;
+    return <Badge variant="blue">Ready</Badge>;
   };
 
   return (
@@ -187,13 +192,36 @@ export function TranscriptPanel({
         </div>
       </div>
 
-      {/* Offline worker info banner */}
-      {workerStatus.checked && !workerStatus.reachable && (
-        <div className="mx-3 mt-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
-          <span className="font-semibold">AI Worker offline.</span> Video and chat continue normally. Start{' '}
-          <code className="font-mono text-amber-100">ai-worker</code> and set{' '}
-          <code className="font-mono text-amber-100">AI_WORKER_URL</code> to enable live speech-to-text.
-          {lastError && <div className="mt-1 text-amber-300/80">{lastError}</div>}
+      {/* On-device model download progress / privacy status */}
+      {workerStatus.modelLoading && (
+        <div className="mx-3 mt-2.5 rounded-xl border border-[#8B5CF6]/30 bg-[#8B5CF6]/10 px-3 py-2.5 space-y-1.5 text-[11px] text-slate-200">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium truncate">
+              Downloading local AI model ({workerStatus.device === 'webgpu' ? 'WebGPU' : 'WASM CPU'})
+            </span>
+            <span className="font-mono text-[#C4B5FD] shrink-0">{workerStatus.progress || 0}%</span>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-[#4ADE80] transition-all duration-200"
+              style={{ width: `${Math.max(4, workerStatus.progress || 0)}%` }}
+            />
+          </div>
+          <p className="text-[10px] text-slate-400">
+            Cached in your browser for future meetings — audio never leaves your device.
+          </p>
+        </div>
+      )}
+
+      {workerStatus.lowMemoryWarning && (
+        <div className="mx-3 mt-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[10px] text-amber-200 leading-relaxed">
+          Low device memory detected (&lt;4 GB). Browser AI transcription may be slower.
+        </div>
+      )}
+
+      {lastError && (
+        <div className="mx-3 mt-2 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 leading-relaxed">
+          {lastError}
         </div>
       )}
 

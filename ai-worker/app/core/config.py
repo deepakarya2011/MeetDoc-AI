@@ -12,11 +12,11 @@ class Settings:
     ]
     worker_api_key: str = os.getenv("WORKER_API_KEY", "")
 
-    # ASR settings (CPU-friendly defaults; override for GPU in production)
+    # ASR settings (auto-detects NVIDIA CUDA + float16, falls back cleanly to CPU + int8)
     asr_provider: str = os.getenv("ASR_PROVIDER", "faster-whisper").lower()
     whisper_model: str = os.getenv("WHISPER_MODEL", "small")
-    asr_device: str = os.getenv("ASR_DEVICE", "cpu")  # cpu | cuda | auto
-    asr_compute_type: str = os.getenv("ASR_COMPUTE_TYPE", "int8")  # int8 | float16 | float32
+    asr_device: str = os.getenv("ASR_DEVICE", "auto").lower()  # auto | cuda | cpu
+    asr_compute_type: str = os.getenv("ASR_COMPUTE_TYPE", "auto").lower()  # auto | float16 | int8_float16 | int8 | float32
     beam_size: int = int(os.getenv("ASR_BEAM_SIZE", "3"))
 
     # Optional Gemini key for Phase 5
