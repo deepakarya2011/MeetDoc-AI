@@ -243,7 +243,7 @@ function MeetingRoomContent({ meeting, inviteToken, isHost, onLeave, onEndMeetin
     [appendTranscript, publishData]
   );
 
-  const { workerStatus, recordingState, lastError } = useLiveTranscription({
+  const { workerStatus, recordingState, lastError, flushPending } = useLiveTranscription({
     roomCode: meeting.roomCode,
     inviteToken,
     localParticipant,
@@ -335,10 +335,17 @@ function MeetingRoomContent({ meeting, inviteToken, isHost, onLeave, onEndMeetin
     }
   };
 
+  const handleLeaveClick = async () => {
+    await flushPending();
+    await onLeave?.();
+  };
+
   const handleEndAll = async () => {
     setEnding(true);
     setMoreOpen(false);
     try {
+      // Flush pending local transcript segments & wait for DB writes before ending meeting
+      await flushPending();
       await publishData({ type: 'meeting-ended' });
       await onEndMeeting?.();
     } finally {
@@ -688,7 +695,7 @@ function MeetingRoomContent({ meeting, inviteToken, isHost, onLeave, onEndMeetin
             {/* Center Coral-Red Leave Button */}
             <motion.button
               whileTap={{ scale: 0.93 }}
-              onClick={onLeave}
+              onClick={handleLeaveClick}
               className="h-11 px-5 rounded-xl bg-[#F43F5E] hover:bg-[#fb5673] text-white flex items-center justify-center shadow-[0_8px_24px_rgba(244,63,94,0.38)] transition-colors"
               title="Leave meeting"
             >

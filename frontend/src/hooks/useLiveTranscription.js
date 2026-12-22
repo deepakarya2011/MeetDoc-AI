@@ -91,6 +91,8 @@ export function useLiveTranscription({
   const workerRef = useRef(null);
   const busyRef = useRef(false);
   const pendingFinalRef = useRef(null);
+  const inFlightSavesRef = useRef(new Set());
+  const flushFnRef = useRef(null);
   const languageRef = useRef(language);
   const onTranscriptRef = useRef(onTranscript);
   const speakerMetaRef = useRef({ speakerId, speakerName, speakerAvatar });
@@ -227,8 +229,8 @@ export function useLiveTranscription({
 
             // Persist ONLY finalized text segments to MongoDB (raw audio never leaves browser)
             if (msg.isFinal) {
-              try {
-                const saved = await transcriptService.saveSegment(roomCode, {
+              const persistPromise = (async () => {
+                const payload = {
                   text: entry.text,
                   language: ['auto', 'en', 'hi', 'hinglish'].includes(entry.language)
                     ? entry.language
@@ -239,13 +241,27 @@ export function useLiveTranscription({
                   clientSegmentId: entry.clientSegmentId,
                   invite: inviteToken,
                   source: entry.source,
-                });
-                if (saved?.transcript) {
-                  onTranscriptRef.current?.(saved.transcript, true);
+                };
+                for (let attempt = 0; attempt < 2; attempt++) {
+                  try {
+                    const saved = await transcriptService.saveSegment(roomCode, payload);
+                    setLastError('');
+                    if (saved?.transcript) {
+                      onTranscriptRef.current?.(saved.transcript, true);
+                    }
+                    return;
+                  } catch (err) {
+                    if (attempt === 1) {
+                      console.warn('[Transcript] Failed to save segment:', err?.message);
+                      setLastError(`Failed to save transcript line: ${err?.message || 'Unknown error'}`);
+                    } else {
+                      await new Promise((r) => setTimeout(r, 800));
+                    }
+                  }
                 }
-              } catch {
-                // Non-fatal: finalized text is already displayed in-room
-              }
+              })();
+              inFlightSavesRef.current.add(persistPromise);
+              persistPromise.finally(() => inFlightSavesRef.current.delete(persistPromise));
             }
           }
 
@@ -289,6 +305,9 @@ export function useLiveTranscription({
       }
     };
   }, []);
+
+  // Track LiveKit microphone publication SID so capture starts reliably as soon as the track is ready
+  const micTrackSid = localParticipant?.getTrackPublication?.(Track.Source.Microphone)?.trackSid || '';
 
   // Capture local LiveKit microphone audio (cloned!) for on-device VAD & inference
   useEffect(() => {
@@ -420,9 +439,15 @@ export function useLiveTranscription({
     sourceNode.connect(processorNode);
     processorNode.connect(silentGain);
     silentGain.connect(audioCtx.destination);
+    flushFnRef.current = () => finalize(Date.now());
     setRecordingState('listening');
 
     return () => {
+      // Flush any active speech segment before tearing down audio capture
+      if (inSpeech && buffer.length >= Math.floor(TARGET_SAMPLE_RATE * 0.35)) {
+        finalize(Date.now());
+      }
+      flushFnRef.current = null;
       try {
         processorNode.disconnect();
         sourceNode.disconnect();
@@ -444,13 +469,30 @@ export function useLiveTranscription({
     workerStatus.modelLoading,
     workerStatus.modelReady,
     isMicrophoneEnabled,
+    micTrackSid,
     localParticipant,
     dispatchTranscription,
   ]);
+
+  const flushPending = useCallback(async (timeoutMs = 3500) => {
+    try {
+      flushFnRef.current?.();
+    } catch {
+      // Ignore flush errors
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (inFlightSavesRef.current.size > 0 && Date.now() < deadline) {
+      await Promise.race([
+        Promise.allSettled([...inFlightSavesRef.current]),
+        new Promise((r) => setTimeout(r, 250)),
+      ]);
+    }
+  }, []);
 
   return {
     workerStatus,
     recordingState,
     lastError,
+    flushPending,
   };
 }
