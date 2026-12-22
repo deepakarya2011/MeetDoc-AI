@@ -4,6 +4,7 @@ import { MongoClient, ObjectId } from 'mongodb';
 import app from '../src/app.js';
 import { closeDB } from '../src/config/db.js';
 import { env } from '../src/config/env.js';
+import { getAuthCookieOptions } from '../src/utils/jwt.js';
 
 function createInMemoryMongo() {
   const store = new Map();
@@ -234,4 +235,48 @@ test('Auth regression: database unavailable returns safe 503 without leaking sec
     MongoClient.prototype.connect = prevConnect;
     await closeDB().catch(() => {});
   }
+});
+
+test('Cookie persistence: Vercel/production uses HttpOnly, Secure, SameSite=None, Partitioned', () => {
+  const prevProd = env.isProd;
+  const prevVercel = env.isVercel;
+  try {
+    env.isProd = false;
+    env.isVercel = true;
+    const opts = getAuthCookieOptions();
+    assert.equal(opts.httpOnly, true);
+    assert.equal(opts.secure, true);
+    assert.equal(opts.sameSite, 'none');
+    assert.equal(opts.partitioned, true);
+    assert.equal(opts.path, '/');
+
+    env.isProd = false;
+    env.isVercel = false;
+    const localOpts = getAuthCookieOptions();
+    assert.equal(localOpts.httpOnly, true);
+    assert.equal(localOpts.secure, false);
+    assert.equal(localOpts.sameSite, 'lax');
+  } finally {
+    env.isProd = prevProd;
+    env.isVercel = prevVercel;
+  }
+});
+
+test('Session persistence: login -> cookie -> /api/auth/me -> reload /api/auth/me succeeds', async () => {
+  await closeDB().catch(() => {});
+  const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'deepak@example.com', password: 'StrongPassword123!' }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(cookie, /^meetdoc_token=/);
+
+  const meFirst = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: cookie } });
+  assert.equal(meFirst.status, 200);
+  const meReload = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: cookie } });
+  assert.equal(meReload.status, 200);
+  const body = await meReload.json();
+  assert.equal(body.user.email, 'deepak@example.com');
 });

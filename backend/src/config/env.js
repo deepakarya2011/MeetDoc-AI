@@ -6,6 +6,7 @@ export const env = {
   port: Number(process.env.PORT || 5000),
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
+  isVercel: process.env.VERCEL === '1' || process.env.VERCEL === 'true',
   clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
   mongoUri: process.env.MONGODB_URI || '',
   mongoDbName: process.env.MONGODB_DB_NAME || 'meetdoc_ai',

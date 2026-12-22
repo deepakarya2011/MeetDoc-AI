@@ -69,3 +69,21 @@ Production authentication on Vercel has **not** been verified yet; no Vercel run
   2. Verify Vercel env vars (`MONGODB_URI`, `MONGODB_DB_NAME`, `JWT_SECRET`, `CLIENT_URL`, `GOOGLE_CLIENT_ID`, `NODE_ENV=production`, `VITE_API_URL`, `VITE_GOOGLE_CLIENT_ID`).
   3. Confirm Atlas Network Access allows Vercel egress and user credentials have least-privilege read/write access.
   4. Test live signup, duplicate signup, login, `/api/auth/me`, logout, guest login, and Google Sign-In in a deployed browser with DevTools Network/Console open.
+
+
+---
+
+## Cross-Site Cookie Persistence Investigation (`meetdocuflix-ai` ↔ `meetdocuflix-aibackend`)
+
+### Root Causes Identified (Category B/C: Browser Rejecting / Not Sending Cross-Site Cookie)
+1. **Production/Vercel cookie flags depended solely on `NODE_ENV === 'production'`:** If `NODE_ENV` was unset or preview on Vercel, cookies were issued with `SameSite=Lax; Secure=false`, causing browsers to drop them across `meetdocuflix-ai.vercel.app` ↔ `meetdocuflix-aibackend.vercel.app` (separate sites on the `.vercel.app` Public Suffix List).
+2. **Third-party cookie blocking without `Partitioned` (CHIPS):** Modern Chrome/Edge/Brave/Incognito can block unpartitioned cross-site `SameSite=None` cookies even when `Secure` is set.
+3. **CORS trailing-slash mismatch:** `CLIENT_URL` entries were not stripped of trailing slashes before exact `allowedOrigins.includes(origin)` matching.
+
+### Fixes Implemented
+- `backend/src/config/env.js` — added `isVercel` detection (`process.env.VERCEL === '1'`).
+- `backend/src/utils/jwt.js` — added `getAuthCookieOptions()` enforcing `httpOnly: true, secure: true, sameSite: 'none', partitioned: true, path: '/'` whenever `env.isProd || env.isVercel` (used by both `setAuthCookie` and `clearAuthCookie`).
+- `backend/src/app.js` — normalized trailing slashes on CORS `allowedOrigins` and incoming `Origin` headers.
+- `backend/src/middleware/auth.js` — added safe `401` diagnostic logging (`path`, `hasCookie`, `hasAuthHeader`, `reason`) with zero secrets/JWTs/PII logged.
+- `frontend/vercel.json` — added same-origin `/api/(.*)` rewrite proxy to `https://meetdocuflix-aibackend.vercel.app/api/$1`. Switching Vercel frontend `VITE_API_URL` to `/api` makes auth cookies **true first-party cookies** with zero third-party cookie blocking in any browser.
+- `backend/tests/auth.test.js` — added regression tests for Vercel/production cookie flags (`httpOnly`, `secure`, `sameSite: 'none'`, `partitioned: true`) and `login → cookie → /api/auth/me → reload`.

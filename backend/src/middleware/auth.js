@@ -47,13 +47,22 @@ export async function requireAuth(req, res, next) {
     }
 
     if (!token) {
+      console.warn('[Auth] 401 missing token', {
+        path: req.path,
+        hasCookie: Boolean(req.cookies?.meetdoc_token),
+        hasAuthHeader: Boolean(authHeader),
+      });
       throw new ApiError(401, 'Authentication required. Please sign in.');
     }
 
     let decoded;
     try {
       decoded = verifyToken(token);
-    } catch {
+    } catch (err) {
+      console.warn('[Auth] 401 token verify failed', {
+        path: req.path,
+        reason: err?.name || 'VerifyError',
+      });
       throw new ApiError(401, 'Your session has expired. Please sign in again.');
     }
 

@@ -18,21 +18,26 @@ export function verifyToken(token) {
   });
 }
 
-export function setAuthCookie(res, token, { maxAgeMs = 7 * 24 * 60 * 60 * 1000 } = {}) {
-  res.cookie('meetdoc_token', token, {
+export function getAuthCookieOptions({ maxAgeMs = 7 * 24 * 60 * 60 * 1000 } = {}) {
+  // On production or Vercel deployments (even preview), frontend and backend
+  // live on different *.vercel.app origins (cross-site HTTPS).
+  // SameSite=None; Secure; Partitioned keeps HttpOnly cookies working reliably.
+  const useCrossSiteSecure = Boolean(env.isProd || env.isVercel);
+  return {
     httpOnly: true,
-    secure: env.isProd,
-    sameSite: env.isProd ? 'none' : 'lax',
+    secure: useCrossSiteSecure,
+    sameSite: useCrossSiteSecure ? 'none' : 'lax',
+    ...(useCrossSiteSecure ? { partitioned: true } : {}),
     maxAge: maxAgeMs,
     path: '/',
-  });
+  };
+}
+
+export function setAuthCookie(res, token, { maxAgeMs = 7 * 24 * 60 * 60 * 1000 } = {}) {
+  res.cookie('meetdoc_token', token, getAuthCookieOptions({ maxAgeMs }));
 }
 
 export function clearAuthCookie(res) {
-  res.clearCookie('meetdoc_token', {
-    httpOnly: true,
-    secure: env.isProd,
-    sameSite: env.isProd ? 'none' : 'lax',
-    path: '/',
-  });
+  const { maxAge, ...opts } = getAuthCookieOptions();
+  res.clearCookie('meetdoc_token', opts);
 }

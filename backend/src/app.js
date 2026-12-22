@@ -52,11 +52,15 @@ app.use((req, res, next) => {
   next();
 });
 
-const allowedOrigins = env.clientUrl.split(',').map((o) => o.trim()).filter(Boolean);
+const allowedOrigins = env.clientUrl
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin || allowedOrigins.includes(origin) || !env.isProd) {
+      const normalized = origin ? origin.trim().replace(/\/+$/, '') : '';
+      if (!normalized || allowedOrigins.includes(normalized) || (!env.isProd && !env.isVercel)) {
         return callback(null, true);
       }
       return callback(new Error(`Origin ${origin} not allowed by CORS`));
