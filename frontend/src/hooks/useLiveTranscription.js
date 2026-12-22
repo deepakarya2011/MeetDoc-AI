@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Track } from 'livekit-client';
 import { transcriptService } from '../services/transcriptService';
+import { normalizeTranscriptLanguage } from '../utils/language';
 
 const TARGET_SAMPLE_RATE = 16000;
 const PROCESSOR_BUFFER_SIZE = 4096;
@@ -101,7 +102,7 @@ export function useLiveTranscription({
     meetingStartedAt ? new Date(meetingStartedAt).getTime() : Date.now()
   );
 
-  languageRef.current = language;
+  languageRef.current = normalizeTranscriptLanguage(language);
   onTranscriptRef.current = onTranscript;
   speakerMetaRef.current = { speakerId, speakerName, speakerAvatar };
   localParticipantRef.current = localParticipant;
@@ -217,7 +218,7 @@ export function useLiveTranscription({
               speakerName: meta.speakerName || localParticipantRef.current?.name || 'Participant',
               speakerAvatar: meta.speakerAvatar || '',
               text,
-              language: msg.language || languageRef.current,
+              language: normalizeTranscriptLanguage(msg.language || languageRef.current),
               startTime: Number(msg.startTime || 0),
               endTime: Number(msg.endTime || 0),
               isFinal: Boolean(msg.isFinal),
@@ -232,9 +233,7 @@ export function useLiveTranscription({
               const persistPromise = (async () => {
                 const payload = {
                   text: entry.text,
-                  language: ['auto', 'en', 'hi', 'hinglish'].includes(entry.language)
-                    ? entry.language
-                    : 'auto',
+                  language: normalizeTranscriptLanguage(entry.language),
                   startTime: entry.startTime,
                   endTime: entry.endTime,
                   isFinal: true,

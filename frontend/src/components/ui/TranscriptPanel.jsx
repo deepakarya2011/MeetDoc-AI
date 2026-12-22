@@ -14,13 +14,9 @@ import { Badge } from './Badge';
 import { useToast } from '../../context/ToastContext';
 import { transcriptService } from '../../services/transcriptService';
 import { formatTimestamp } from '../../utils/formatters';
+import { TRANSCRIPT_LANGUAGE_OPTIONS, normalizeTranscriptLanguage } from '../../utils/language';
 
-const LANG_OPTIONS = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'en', label: 'English' },
-  { value: 'hi', label: 'Hindi' },
-  { value: 'hinglish', label: 'Hinglish' },
-];
+const LANG_OPTIONS = TRANSCRIPT_LANGUAGE_OPTIONS;
 
 export function TranscriptPanel({
   roomCode,
@@ -152,8 +148,8 @@ export function TranscriptPanel({
           <div className="flex items-center gap-1.5">
             <Globe2 className="h-3.5 w-3.5 text-slate-500" />
             <select
-              value={language}
-              onChange={(e) => onLanguageChange(e.target.value)}
+              value={normalizeTranscriptLanguage(language)}
+              onChange={(e) => onLanguageChange(normalizeTranscriptLanguage(e.target.value))}
               className="rounded-lg border border-white/[0.08] bg-obsidian-950/70 px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-electric-500/60"
               aria-label="Transcription language"
             >

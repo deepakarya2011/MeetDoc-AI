@@ -229,9 +229,10 @@ export function MeetingHistoryPage() {
                 className="input-field py-2 text-xs flex-1"
               >
                 <option value="all">All languages</option>
-                <option value="en">English</option>
-                <option value="hi">Hindi</option>
+                <option value="english">English</option>
+                <option value="hindi">Hindi</option>
                 <option value="hinglish">Hinglish</option>
+                <option value="auto">Auto</option>
               </select>
               <button type="submit" disabled={searchingGlobal} className="btn-primary py-2 px-4 text-xs shrink-0">
                 {searchingGlobal ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Search'}

@@ -3,6 +3,7 @@ import test, { after, before } from 'node:test';
 import { MongoClient, ObjectId } from 'mongodb';
 import app from '../src/app.js';
 import { closeDB } from '../src/config/db.js';
+import { ensureIndexes } from '../src/config/indexes.js';
 import { env } from '../src/config/env.js';
 
 function createMockDb() {
@@ -13,6 +14,9 @@ function createMockDb() {
   };
   const match = (doc, q = {}) =>
     Object.entries(q).every(([k, v]) => {
+      if (v && typeof v === 'object' && !(v instanceof ObjectId) && Array.isArray(v.$in)) {
+        return v.$in.includes(doc[k]);
+      }
       if (doc[k] instanceof ObjectId || v instanceof ObjectId) return String(doc[k]) === String(v);
       return doc[k] === v;
     });
@@ -189,4 +193,111 @@ test('Transcript & Summary: saves line, deduplicates clientSegmentId, and passes
   assert.equal(sumRes.status, 503);
   const sumBody = await sumRes.json();
   assert.match(sumBody.message, /GEMINI_API_KEY/i);
+});
+
+test('Language modes: saves english, hindi, hinglish, auto (case-insensitive) and rejects invalid', async () => {
+  const cases = [
+    { input: 'English', expected: 'english', text: 'Let us finalize the release schedule today.', id: 'lang-en-1' },
+    { input: 'HINDI', expected: 'hindi', text: 'आज हमें वेबसाइट का बैकएंड पूरा करना है।', id: 'lang-hi-1' },
+    { input: 'Hinglish', expected: 'hinglish', text: 'Bhai mujhe ek website banani hai using React.', id: 'lang-hg-1' },
+    { input: 'auto', expected: 'auto', text: 'Testing automatic language detection mode.', id: 'lang-au-1' },
+  ];
+
+  for (const c of cases) {
+    const res = await fetch(`${baseUrl}/api/meetings/${roomCode}/transcripts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'http://localhost:5173' },
+      body: JSON.stringify({
+        text: c.text,
+        language: c.input,
+        startTime: 10,
+        endTime: 14,
+        isFinal: true,
+        clientSegmentId: c.id,
+        source: 'browser-wasm',
+      }),
+    });
+    assert.equal(res.status, 201, `Expected 201 for language=${c.input}`);
+    const body = await res.json();
+    assert.equal(body.transcript.language, c.expected);
+    assert.equal(body.transcript.text, c.text);
+  }
+
+  // Unsupported language must be rejected with clear 400 validation error
+  const bad = await fetch(`${baseUrl}/api/meetings/${roomCode}/transcripts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'http://localhost:5173' },
+    body: JSON.stringify({
+      text: 'Invalid language test',
+      language: 'klingon',
+      clientSegmentId: 'lang-bad-1',
+    }),
+  });
+  assert.equal(bad.status, 400);
+  const badBody = await bad.json();
+  assert.match(JSON.stringify(badBody), /Unsupported language/i);
+
+  // Filter retrieval across every supported mode (including legacy 'en' alias)
+  for (const lang of ['english', 'hindi', 'hinglish', 'auto']) {
+    const filtered = await fetch(`${baseUrl}/api/meetings/${roomCode}/transcripts?language=${lang}`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(filtered.status, 200);
+    const data = await filtered.json();
+    assert.ok(data.transcripts.length >= 1, `Expected results for filter language=${lang}`);
+  }
+
+  const legacyEn = await fetch(`${baseUrl}/api/meetings/${roomCode}/transcripts?language=en`, {
+    headers: { Cookie: cookie },
+  });
+  const legacyEnData = await legacyEn.json();
+  assert.equal(legacyEnData.transcripts.length, 2); // 'seg-unique-001' ('english' from 'en') + 'lang-en-1'
+
+  // Summary endpoint accepts mixed-language meeting transcripts and reaches Gemini check
+  const sumRes = await fetch(`${baseUrl}/api/ai/meetings/${roomCode}/summary`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'http://localhost:5173' },
+    body: JSON.stringify({ force: true }),
+  });
+  assert.equal(sumRes.status, 503);
+  const sumBody = await sumRes.json();
+  assert.match(sumBody.message, /GEMINI_API_KEY/i);
+});
+
+test('MongoDB indexes: migrates legacy text_text index to disable language_override on transcripts.language', async () => {
+  const dropped = [];
+  const created = [];
+  const fakeDb = {
+    collection(name) {
+      return {
+        listIndexes() {
+          return {
+            async toArray() {
+              if (name === 'transcripts') {
+                return [{ name: 'text_text', key: { _fts: 'text' }, default_language: 'english', language_override: 'language' }];
+              }
+              return [];
+            },
+          };
+        },
+        async dropIndex(indexName) {
+          dropped.push({ collection: name, indexName });
+        },
+        async createIndex(keys, opts) {
+          created.push({ collection: name, keys, opts });
+          return `${name}_idx`;
+        },
+      };
+    },
+  };
+
+  await ensureIndexes(fakeDb);
+
+  assert.deepEqual(dropped, [{ collection: 'transcripts', indexName: 'text_text' }]);
+  const textCreate = created.find(
+    (c) => c.collection === 'transcripts' && c.keys && c.keys.text === 'text'
+  );
+  assert.ok(textCreate, 'Expected transcripts text index to be recreated');
+  assert.equal(textCreate.opts.default_language, 'none');
+  assert.equal(textCreate.opts.language_override, 'textIndexLanguage');
 });

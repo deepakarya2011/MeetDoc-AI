@@ -1,3 +1,36 @@
+async function ensureTranscriptTextIndex(db) {
+  const col = db.collection('transcripts');
+  const targetOptions = {
+    name: 'text_text',
+    default_language: 'none',
+    language_override: 'textIndexLanguage',
+  };
+
+  // Migrate legacy { text: 'text' } indexes that defaulted to language_override: 'language',
+  // which causes MongoDB error 17262: "language override unsupported: hinglish" (and en/hi/auto).
+  if (typeof col.listIndexes === 'function') {
+    try {
+      const existing = await col.listIndexes().toArray();
+      const textIdx = existing.find(
+        (idx) => idx.name === 'text_text' || (idx.key && Object.values(idx.key).includes('text'))
+      );
+      if (
+        textIdx &&
+        (textIdx.language_override !== 'textIndexLanguage' || textIdx.default_language !== 'none')
+      ) {
+        await col.dropIndex(textIdx.name);
+      }
+    } catch (err) {
+      // Ignore NamespaceNotFound (code 26) or IndexNotFound (code 27) on fresh collections
+      if (err?.code !== 26 && err?.code !== 27) {
+        throw err;
+      }
+    }
+  }
+
+  await col.createIndex({ text: 'text' }, targetOptions);
+}
+
 export async function ensureIndexes(db) {
   await Promise.all([
     // users
@@ -20,7 +53,7 @@ export async function ensureIndexes(db) {
     db.collection('transcripts').createIndex({ meetingId: 1, language: 1, startTime: 1 }),
     db.collection('transcripts').createIndex({ timestamp: -1 }),
     db.collection('transcripts').createIndex({ meetingId: 1, clientSegmentId: 1 }, { unique: true, sparse: true }),
-    db.collection('transcripts').createIndex({ text: 'text' }),
+    ensureTranscriptTextIndex(db),
 
     // messages
     db.collection('messages').createIndex({ meetingId: 1, createdAt: 1 }),

@@ -93,12 +93,20 @@ async function loadPipeline(modelId = DEFAULT_MODEL) {
   return loadingPromise;
 }
 
+function normalizeLanguageKey(language = 'auto') {
+  const key = String(language || 'auto').trim().toLowerCase();
+  if (key === 'hi' || key === 'hi-in' || key === 'hin' || key === 'hindi') return 'hindi';
+  if (key === 'en' || key === 'en-us' || key === 'en-gb' || key === 'en-in' || key === 'eng' || key === 'english') return 'english';
+  if (key === 'hi-en' || key === 'hinglish') return 'hinglish';
+  return 'auto';
+}
+
 function getWhisperOptions(language = 'auto') {
-  const key = String(language || 'auto').toLowerCase();
-  if (key === 'hi') {
+  const key = normalizeLanguageKey(language);
+  if (key === 'hindi') {
     return { language: 'hindi', task: 'transcribe' };
   }
-  if (key === 'en') {
+  if (key === 'english') {
     return { language: 'english', task: 'transcribe' };
   }
   if (key === 'hinglish') {
@@ -158,7 +166,7 @@ self.onmessage = async (event) => {
         type: 'result',
         segmentId,
         text,
-        language: language || 'auto',
+        language: normalizeLanguageKey(language),
         startTime: Number(startTime || 0),
         endTime: Number(endTime || 0),
         isFinal: Boolean(isFinal),

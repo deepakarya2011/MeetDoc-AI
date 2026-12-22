@@ -1,6 +1,7 @@
 import { ObjectId } from 'mongodb';
 import { COLLECTIONS, getCollection } from '../config/db.js';
 import { ApiError, asyncHandler } from '../utils/errors.js';
+import { languageFilterQuery } from '../utils/language.js';
 import { normalizeRoomCode } from '../utils/meetingCode.js';
 import { generateTranscriptPdf } from '../utils/pdfExport.js';
 
@@ -239,8 +240,8 @@ export const searchTranscriptsGlobal = asyncHandler(async (req, res) => {
     filter.speakerName = new RegExp(escapeRegex(String(speaker).trim()), 'i');
   }
 
-  if (language && String(language) !== 'all') {
-    filter.language = String(language);
+  if (language && String(language).toLowerCase() !== 'all') {
+    filter.language = languageFilterQuery(language);
   }
 
   if (dateFrom || dateTo) {

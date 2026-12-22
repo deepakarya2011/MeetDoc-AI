@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { deleteAccount, updateProfile, uploadAvatar } from '../controllers/userController.js';
 import { requireAuth, requireRegisteredUser } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
+import { normalizeLanguage } from '../utils/language.js';
 
 const router = Router();
 
@@ -17,7 +18,14 @@ const profileSchema = z.object({
   jobTitle: z.string().trim().max(80).optional(),
   organization: z.string().trim().max(100).optional(),
   bio: z.string().trim().max(300).optional(),
-  preferredLanguage: z.enum(['auto', 'en', 'hi', 'hinglish']).optional(),
+  preferredLanguage: z
+    .string()
+    .trim()
+    .refine((val) => normalizeLanguage(val) !== null, {
+      message: 'Unsupported language. Allowed values: auto, english, hindi, hinglish.',
+    })
+    .transform((val) => normalizeLanguage(val))
+    .optional(),
   profileCompleted: z.boolean().optional(),
   settings: z
     .object({

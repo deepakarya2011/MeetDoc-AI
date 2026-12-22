@@ -11,6 +11,7 @@ import {
 } from '../controllers/transcriptController.js';
 import { requireAuth, requireRegisteredUser } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
+import { normalizeLanguage } from '../utils/language.js';
 
 const router = Router();
 
@@ -19,9 +20,17 @@ const audioUpload = multer({
   limits: { fileSize: 12 * 1024 * 1024 },
 });
 
+const languageSchema = z
+  .string()
+  .trim()
+  .refine((val) => normalizeLanguage(val) !== null, {
+    message: 'Unsupported language. Allowed values: auto, english, hindi, hinglish.',
+  })
+  .transform((val) => normalizeLanguage(val));
+
 const segmentSchema = z.object({
   text: z.string().trim().min(1).max(4000),
-  language: z.enum(['auto', 'en', 'hi', 'hinglish']).optional(),
+  language: languageSchema.optional(),
   detectedLanguage: z.string().nullable().optional(),
   startTime: z.number().min(0).optional(),
   endTime: z.number().min(0).optional(),

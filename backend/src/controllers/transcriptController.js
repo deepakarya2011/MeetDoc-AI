@@ -3,6 +3,7 @@ import { ObjectId } from 'mongodb';
 import { COLLECTIONS, getCollection } from '../config/db.js';
 import { env } from '../config/env.js';
 import { ApiError, asyncHandler } from '../utils/errors.js';
+import { languageFilterQuery, normalizeLanguage } from '../utils/language.js';
 import { normalizeRoomCode } from '../utils/meetingCode.js';
 
 async function findMeeting(identifier) {
@@ -48,9 +49,10 @@ export const getStreamTicket = asyncHandler(async (req, res) => {
     throw new ApiError(503, 'AI transcription worker is not configured.');
   }
 
-  const language = ['auto', 'en', 'hi', 'hinglish'].includes(String(req.body?.language))
-    ? String(req.body.language)
-    : req.user.preferredLanguage || 'auto';
+  const language =
+    normalizeLanguage(req.body?.language) ||
+    normalizeLanguage(req.user.preferredLanguage) ||
+    'auto';
 
   const meetingStartMs = new Date(meeting.startedAt || meeting.createdAt || Date.now()).getTime();
   const expiresIn = 120; // 2-minute ticket TTL
@@ -163,8 +165,8 @@ export const getTranscripts = asyncHandler(async (req, res) => {
     query.speakerId = new ObjectId(String(req.query.speakerId));
   }
 
-  if (req.query.language && String(req.query.language) !== 'all') {
-    query.language = String(req.query.language);
+  if (req.query.language && String(req.query.language).toLowerCase() !== 'all') {
+    query.language = languageFilterQuery(req.query.language);
   }
 
   if (req.query.search && String(req.query.search).trim()) {
@@ -217,13 +219,15 @@ export const saveTranscriptSegment = asyncHandler(async (req, res) => {
     }
   }
 
+  const normalizedLang = normalizeLanguage(language) || 'auto';
+
   const doc = {
     meetingId: meeting._id,
     speakerId: req.userId, // Always bound to authenticated LiveKit participant user
     speakerName: req.user.name,
     speakerAvatar: req.user.avatarUrl || '',
     text: text.trim(),
-    language,
+    language: normalizedLang,
     detectedLanguage,
     startTime: Number(startTime),
     endTime: Number(endTime || startTime),
@@ -258,7 +262,10 @@ export const transcribeAudioChunk = asyncHandler(async (req, res) => {
     );
   }
 
-  const language = String(req.body?.language || req.user.preferredLanguage || 'auto');
+  const language =
+    normalizeLanguage(req.body?.language) ||
+    normalizeLanguage(req.user.preferredLanguage) ||
+    'auto';
   const startTime = Number(req.body?.startTime || 0);
   const endTime = Number(req.body?.endTime || startTime);
   const clientSegmentId = req.body?.clientSegmentId ? String(req.body.clientSegmentId) : undefined;
@@ -319,7 +326,7 @@ export const transcribeAudioChunk = asyncHandler(async (req, res) => {
     speakerName: req.user.name,
     speakerAvatar: req.user.avatarUrl || '',
     text: workerData.text.trim(),
-    language: workerData.language || language,
+    language: normalizeLanguage(workerData.language) || language,
     detectedLanguage: workerData.detected_language || null,
     startTime,
     endTime: Number(workerData.endTime || endTime || startTime),
